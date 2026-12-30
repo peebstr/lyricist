@@ -90,7 +90,7 @@ lyricist song.flac --lyrics words.txt --tag
 ## Limits
 
 - Lyrics written from audio alone need checking. Across six songs, 9 to 33% of the words were wrong, and Korean and Japanese were the hardest.
-- With known lyrics the times are much closer. In one song I corrected by hand, 25 of 371 words were off by more than 0.1 s, and 3 by more than 0.3 s.
+- With known lyrics the times are much closer. Against seven songs I corrected by hand, 95 of 1,875 words were off by more than 0.1 s, and 59 by more than 0.3 s. One song with many near-identical lines has 55 of those 59.
 - This is a personal project, tested on one computer: CachyOS, Hyprland and an AMD card. NVIDIA and Intel cards are untested.
 - The processed sound of the last two songs is kept. Opening an older one takes about 30 seconds, but its lyrics and corrections stay.
 - The timing model may only be used for non-commercial purposes.
@@ -102,7 +102,7 @@ cargo test --release
 cargo run --release
 ```
 
-Set `LYRICIST_DATA` to a folder of your own to keep a test copy away from your real corrections. The two ignored tests need the models, and `dark_circles` also needs a song and a corrected version of it that I can't share.
+Set `LYRICIST_DATA` to a folder of your own to keep a test copy away from your real corrections. The two ignored tests need the models, and `corrected_songs` also needs songs with corrected lyrics, which I can't share.
 
 ## License
 

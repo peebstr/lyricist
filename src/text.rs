@@ -669,8 +669,8 @@ mod tests {
         assert_eq!(readings("降", "る雨は")[0], "ふ");
         assert_eq!(latin("きっと"), "kitto");
         assert!(readings("生命", "ある").contains(&"いのち".into()));
-        assert_eq!(mark_readings("たとえ時間(とき)が現在（いま）を"), "たとえ時間《とき》が現在《いま》を");
-        assert_eq!(mark_readings("夏の空 (ラララ) 愛(ああー)"), "夏の空 (ラララ) 愛(ああー)");
+        assert_eq!(mark_readings("この時間(とき)と理由（わけ）を"), "この時間《とき》と理由《わけ》を");
+        assert_eq!(mark_readings("青い空 (ラララ) 愛(ああー)"), "青い空 (ラララ) 愛(ああー)");
     }
 
     #[test]

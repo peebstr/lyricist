@@ -73,6 +73,21 @@ pub struct Placed {
     pub shift: Option<f64>,
 }
 
+// Repeated lines get matched to each other, so many gaps can be wrong. Right ones sit close together.
+// A second group means a version with a part added or cut.
+fn agreed_offset(gaps: &[f64]) -> Option<f64> {
+    let near = |x: f64, reach: f64| gaps.iter().copied().filter(|g| (g - x).abs() < reach).collect::<Vec<_>>();
+    let largest = |keep: &dyn Fn(f64) -> bool| gaps.iter().filter(|g| keep(**g)).map(|&g| near(g, 0.3)).max_by_key(Vec::len).unwrap_or_default();
+    let group = largest(&|_| true);
+    if group.len() < 5 {
+        return None;
+    }
+    let middle = percentile(&group, 50.);
+    let other = largest(&|g| (g - middle).abs() > 1.).len();
+    let most = near(middle, 1.).len() as f64 >= 0.6 * gaps.len() as f64;
+    (most || group.len() as f64 >= 0.35 * gaps.len() as f64 && 2 * other < group.len()).then_some(middle)
+}
+
 pub fn place(lines: &Known, heard: &[Said], lang: &str) -> Placed {
     let (mut keys, mut place, mut sizes) = (vec![], vec![], vec![]);
     for (n, (_, text)) in lines.iter().enumerate() {
@@ -100,12 +115,9 @@ pub fn place(lines: &Known, heard: &[Said], lang: &str) -> Placed {
     let mut shift = None;
     if let Some(given) = lines.iter().map(|x| x.0).collect::<Option<Vec<f64>>>() {
         let gaps: Vec<f64> = starts.iter().zip(&given).filter_map(|(s, t)| s.map(|s| s - t)).collect();
-        if gaps.len() >= 5 {
-            let middle = percentile(&gaps, 50.);
-            if gaps.iter().filter(|g| (**g - middle).abs() < 1.).count() as f64 >= 0.6 * gaps.len() as f64 {
-                shift = Some(middle);
-                starts = given.iter().map(|t| Some(t + middle)).collect();
-            }
+        if let Some(offset) = agreed_offset(&gaps) {
+            shift = Some(offset);
+            starts = given.iter().map(|t| Some(t + offset)).collect();
         }
     }
     let at: Vec<(usize, f64)> = starts.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))).collect();
@@ -144,5 +156,13 @@ mod tests {
         let found = place(&names.iter().enumerate().map(|(i, l)| (Some(5. * i as f64), l.to_string())).collect(), &heard, "en");
         assert!(found.fit == 1. && (found.shift.unwrap() - 10.).abs() < 0.01 && (found.starts[2] - 20.).abs() < 0.01);
         assert_eq!(place(&vec![(None, "nothing here matches".into())], &heard, "en").fit, 0.);
+    }
+
+    #[test]
+    fn line_times_are_trusted_when_a_close_group_agrees() {
+        let right = [0.2, 0.25, 0.3, 0.3, 0.35, 0.4];
+        assert!((agreed_offset(&[&right[..], &[-16., -5., -3.6, -1.7, 2.3, 3.8, 3.8]].concat()).unwrap() - 0.3).abs() < 0.06);
+        assert_eq!(agreed_offset(&[&right[..], &[9., 9.1, 9.1, 9.2, 9.2, -4.]].concat()), None);
+        assert_eq!(agreed_offset(&[0., 2., 4., 6., 8., 10., 12.]), None);
     }
 }

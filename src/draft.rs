@@ -169,10 +169,12 @@ fn agreed(timings: &[Vec<f64>]) -> Option<Vec<f64>> {
     (close as f64 >= 0.6 * (n * timings.len()) as f64).then_some(middle)
 }
 
-type Closely<'a> = &'a dyn Fn(f64, f64) -> Result<([Emission; 3], f64)>;
+type Closely<'a> = &'a dyn Fn(f64, f64) -> Result<([Emission; 4], f64)>;
+
+const SHORTEST_WORD: f64 = 0.17;
 
 // Backing vocals often start before the lead voice has finished.
-fn time_backing(line: &mut [Unit], limit: f64, level: &[f64], listen: Closely) -> Result<()> {
+fn time_backing(line: &mut [Unit], given: Option<f64>, limit: f64, level: &[f64], listen: Closely) -> Result<()> {
     let lead: Vec<String> = line.iter().filter(|u| !u.backing).map(|u| u.roman.clone()).collect();
     let mut i = 0;
     while i < line.len() {
@@ -193,9 +195,17 @@ fn time_backing(line: &mut [Unit], limit: f64, level: &[f64], listen: Closely) -
             if !echo {
                 let (sides, offset) = listen(start, end)?;
                 let roman: Vec<&str> = run.iter().map(|u| u.roman.as_str()).collect();
-                let timings: Vec<Vec<f64>> = sides.iter().filter_map(|em| align(em, start - offset, end - offset, &roman)).map(|t| t.iter().map(|x| x.0 + offset).collect()).collect();
+                let timings: Vec<Vec<f64>> = sides[..3].iter().filter_map(|em| align(em, start - offset, end - offset, &roman)).map(|t| t.iter().map(|x| x.0 + offset).collect()).collect();
                 if timings.len() > 1 {
-                    starts = agreed(&timings);
+                    starts = agreed(&timings).filter(|t| t[0] > floor - 0.1);
+                }
+                // The lead is mixed in the middle, so what differs between left and right brings out a voice sung over it.
+                if starts.is_none() && i > 0 && let Some(found) = align(&Emission::together([&sides[0], &sides[1], &sides[3]]), floor - 0.08 - offset, end - offset, &roman) {
+                    let mut found: Vec<f64> = found.iter().map(|x| x.0 + offset).collect();
+                    for k in (1..found.len()).rev() {
+                        found[k - 1] = found[k - 1].min(found[k] - SHORTEST_WORD);
+                    }
+                    starts = Some(found);
                 }
             }
             if let Some(starts) = starts {
@@ -212,6 +222,11 @@ fn time_backing(line: &mut [Unit], limit: f64, level: &[f64], listen: Closely) -
             }
         }
         i = j + 1;
+    }
+    let first = line.iter().take_while(|u| u.backing).count();
+    if let Some(given) = given && first > 0 && line.get(first).is_none_or(|u| given < u.start) && (line[0].start - given).abs() > 0.4 {
+        let by = given - line[0].start;
+        line[..first].iter_mut().for_each(|u| u.start += by);
     }
     Ok(())
 }
@@ -383,6 +398,7 @@ impl Timer<'_> {
     fn time(&self, texts: &[String], starts: &[f64], pads: &[(f64, f64)]) -> Result<Vec<Line>> {
         let (vocals, mix, level) = (&self.heard.vocals, &self.heard.mix, self.level);
         let duration = level.len() as f64 / 100.;
+        let trusted = pads.len() > 1;
         let after = |i: usize| starts.get(i + 1).copied().unwrap_or(duration);
         let mut out: Vec<Line> = vec![];
         for (i, (text, &start)) in texts.iter().zip(starts).enumerate() {
@@ -416,7 +432,7 @@ impl Timer<'_> {
         }
         fix_strays(&mut out);
         share_repeats(&mut out);
-        if pads.len() > 1 { borrow_rhythm(&mut out, starts, level) } else { space_out(&mut out, level) }
+        if trusted { borrow_rhythm(&mut out, starts, level) } else { space_out(&mut out, level) }
         // Two lines can claim the same stretch, for example around a repeated word. Timing them as one settles it.
         for n in 1..out.len() {
             let [a, b] = &mut out[n - 1..=n] else { unreachable!() };
@@ -443,7 +459,8 @@ impl Timer<'_> {
         snap_starts(&mut out, level);
         for n in 0..out.len() {
             let limit = out.get(n + 1).map_or(duration, Line::first);
-            time_backing(&mut out[n].units, limit, level, self.listen)?;
+            let given = trusted.then(|| starts[out[n].source]);
+            time_backing(&mut out[n].units, given, limit, level, self.listen)?;
         }
         let mut last = 0.;
         for u in out.iter_mut().flat_map(|l| &mut l.units) {
@@ -518,10 +535,11 @@ fn uncovered(lines: &[Line], heard: &[Said]) -> Vec<Missing> {
     runs.iter().filter(|r| r.len() >= 4).map(|r| Missing { start: r[0].start, end: r.last().unwrap().end, text: r.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") }).collect()
 }
 
-fn hear_closely(vocals: &Path, start: f64, end: f64) -> Result<([Emission; 3], f64)> {
+fn hear_closely(vocals: &Path, start: f64, end: f64) -> Result<([Emission; 4], f64)> {
     let begin = (start - 2.).max(0.);
     let [a, b, c] = audio::load_sides(vocals, begin, end + 2. - begin)?;
-    Ok(([emission(&a)?, emission(&b)?, emission(&c)?], begin))
+    let apart: Vec<f32> = a.iter().zip(&b).map(|(l, r)| (l - r) / 2.).collect();
+    Ok(([emission(&a)?, emission(&b)?, emission(&c)?, emission(&apart)?], begin))
 }
 
 pub fn suggest_readings(folder: &Path, word: &str, following: &str, start: f64, end: f64) -> Vec<String> {
@@ -700,6 +718,7 @@ pub fn lrc<'a>(lines: impl IntoIterator<Item = (Vec<(f64, &'a str)>, f64)>) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::plain;
 
     fn line(starts: &[f64], fits: &[f64]) -> Line {
         let units = starts.iter().zip(fits).enumerate().map(|(i, (&start, &fit))| Unit { roman: ((b'a' + i as u8) as char).to_string(), start, fit, ..Default::default() }).collect();
@@ -732,36 +751,53 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "takes a minute and needs the song and the models"]
-    fn dark_circles() {
-        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("reference/dark-circles");
-        let song = here.join("song.flac");
-        let truth: serde_json::Value = serde_json::from_slice(&fs::read(here.join("corrected.json")).unwrap()).unwrap();
-        // The song's own tag now has the corrected times, which would give the answer away.
-        let text = Some(fs::read_to_string(here.join("original.lrc")).unwrap());
-        let tmp = tempfile::tempdir().unwrap();
+    #[ignore = "takes minutes and needs the songs, their corrected lyrics and the models"]
+    fn corrected_songs() {
+        let check = std::env::temp_dir().join("lyricist-check");
+        fs::create_dir_all(&check).unwrap();
         for d in ["models", "tools"] {
-            std::os::unix::fs::symlink(std::env::home_dir().unwrap().join(".local/share/lyricist").join(d), tmp.path().join(d)).unwrap();
+            let _ = std::os::unix::fs::symlink(std::env::home_dir().unwrap().join(".local/share/lyricist").join(d), check.join(d));
         }
-        // Safety: `cargo test dark_circles` runs no other test beside this one.
-        unsafe { std::env::set_var("LYRICIST_DATA", tmp.path()) };
-        assert_eq!(data(), tmp.path(), "this would write to the real projects");
-        let lines = draft(&song, &Options { text, ..Default::default() }, &|s| eprintln!("{s}")).unwrap().0.lines;
-        let mut off = vec![];
-        for (n, (mine, real)) in lines.iter().zip(truth["lines"].as_array().unwrap()).enumerate() {
-            let mut at = 0;
-            let starts: std::collections::HashMap<usize, f64> = mine.units.iter().map(|u| { at += u.text.len(); (at - u.text.len(), u.start) }).collect();
-            at = 0;
-            for h in real["highlights"].as_array().unwrap() {
-                let (t, word) = (h[0].as_f64().unwrap(), h[1].as_str().unwrap());
-                off.extend(starts.get(&at).map(|s| (s - t, n + 1, word.trim().to_string())));
-                at += word.len();
+        // Safety: `cargo test corrected_songs` runs no other test beside this one.
+        unsafe { std::env::set_var("LYRICIST_DATA", &check) };
+        assert_eq!(data(), check, "this would write to the real projects");
+        // Held so that the separated voices stay for the next run.
+        let _in_use = audio::in_use().unwrap();
+        let only = std::env::var("ONLY").unwrap_or_default();
+        let mut total = [[0; 3]; 2];
+        for song in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("reference")).unwrap().flatten().map(|f| f.path()).filter(|f| f.join("song.flac").exists() && f.to_string_lossy().contains(&only)) {
+            let truth: serde_json::Value = serde_json::from_slice(&fs::read(song.join("corrected.json")).unwrap()).unwrap();
+            // The song's own tag can have the corrected times, which would give the answer away.
+            let text = Some(fs::read_to_string(song.join("original.lrc")).unwrap());
+            let lines = draft(&song.join("song.flac"), &Options { text, ..Default::default() }, &|_| {}).unwrap().0.lines;
+            let truth = truth["lines"].as_array().unwrap();
+            assert_eq!(lines.len(), truth.len());
+            let mut count = [[0; 3]; 2];
+            println!("{}", song.file_name().unwrap().to_string_lossy());
+            for (n, (mine, real)) in lines.iter().zip(truth).enumerate() {
+                let mut at = 0;
+                let starts: std::collections::HashMap<usize, &Unit> = mine.units.iter().map(|u| { at += plain(&u.text).len(); (at - plain(&u.text).len(), u) }).collect();
+                at = 0;
+                for h in real["highlights"].as_array().unwrap() {
+                    let word = plain(&mark_readings(h[1].as_str().unwrap()));
+                    if let Some(u) = starts.get(&at) {
+                        let by = u.start - h[0].as_f64().unwrap();
+                        let row = &mut count[u.backing as usize];
+                        (row[0], row[1], row[2]) = (row[0] + 1, row[1] + (by.abs() > 0.1) as i32, row[2] + (by.abs() > 0.3) as i32);
+                        if by.abs() > 0.1 {
+                            println!("  line {:2} {word:12} {by:+.2}{}", n + 1, if u.backing { " adlib" } else { "" });
+                        }
+                    }
+                    at += word.len();
+                }
+            }
+            for (k, name) in ["words", "adlibs"].iter().enumerate() {
+                println!("= {} {name}: {}, off by more than 0.1 s: {}, 0.3 s: {}", song.file_name().unwrap().to_string_lossy(), count[k][0], count[k][1], count[k][2]);
+                (0..3).for_each(|i| total[k][i] += count[k][i]);
             }
         }
-        let over = |limit: f64| off.iter().filter(|o| o.0.abs() > limit).count();
-        off.iter().filter(|o| o.0.abs() > 0.1).for_each(|(by, n, word)| println!("  line {n:2} {word:12} {by:+.2}"));
-        println!("{} words, {} off by more than 0.1 s, {} by more than 0.3 s", off.len(), over(0.1), over(0.3));
-        assert!(off.len() >= 371 && over(0.1) <= 25 && over(0.3) <= 3, "worse than on 2026-12-30");
+        println!("= all: words {:?}, adlibs {:?}", total[0], total[1]);
+        assert!(!only.is_empty() || total[0][2] <= 60 && total[1][2] <= 2, "worse than on 2026-12-31");
     }
 
     #[test]

@@ -25,6 +25,10 @@ impl Emission {
     pub fn bytes(&self) -> impl Iterator<Item = u8> {
         self.0.iter().flat_map(|x| x.to_le_bytes())
     }
+    pub fn together<const N: usize>(heard: [&Self; N]) -> Self {
+        let size = heard.iter().map(|e| e.0.len()).min().unwrap_or(0);
+        Self((0..size).map(|i| heard.iter().map(|e| e.0[i]).sum::<f32>() / N as f32).collect())
+    }
     pub fn row_bytes() -> usize {
         SIZE * 4
     }

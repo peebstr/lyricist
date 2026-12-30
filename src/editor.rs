@@ -413,9 +413,9 @@ mod tests {
 
     #[test]
     fn lines_saved_with_bracketed_readings_are_fixed() {
-        let mut l = line(&[(1., "たとえ"), (2., "未来《すが》(あす)が"), (3., "時間"), (4., "(とき)"), (5., "も (ララ)")], 6.);
+        let mut l = line(&[(1., "もし"), (2., "未来《すが》(あす)が"), (3., "時間"), (4., "(とき)"), (5., "も (ララ)")], 6.);
         l.mark_readings();
-        assert_eq!(l.highlights.iter().map(|h| h.1.as_str()).collect::<Vec<_>>(), ["たとえ", "未来《あす》が", "時間《とき》", "も (ララ)"]);
+        assert_eq!(l.highlights.iter().map(|h| h.1.as_str()).collect::<Vec<_>>(), ["もし", "未来《あす》が", "時間《とき》", "も (ララ)"]);
         assert_eq!(l.reading("ja").unwrap()[1], "asuga");
     }
 
