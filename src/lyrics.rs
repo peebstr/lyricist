@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use crate::{hear::{Said, pairs, percentile}, re, text::{has, key, lead, words}};
+use crate::{hear::{Said, pairs, percentile}, re, text::{has, key, lead, mark_readings, plain, words}};
 
 pub type Known = Vec<(Option<f64>, String)>;
 
@@ -10,7 +10,7 @@ pub fn parse(text: &str) -> Known {
         if has(re!(r"(?i)^\s*[\[(](intro|verse|pre-?chorus|chorus|bridge|outro|hook|refrain|interlude|instrumental)\b.*[\])]\s*$"), raw) || has(re!(r"(?i)^\s*\[[a-z#]+:"), raw) {
             continue;
         }
-        let line = re!(r"\[\d+:[\d.]+\]|<[^>]*>").replace_all(raw, "").split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = mark_readings(&re!(r"\[\d+:[\d.]+\]|<[^>]*>").replace_all(raw, "").split_whitespace().collect::<Vec<_>>().join(" "));
         if !has(re!(r"\w"), &line) {
             continue;
         }
@@ -76,7 +76,7 @@ pub struct Placed {
 pub fn place(lines: &Known, heard: &[Said], lang: &str) -> Placed {
     let (mut keys, mut place, mut sizes) = (vec![], vec![], vec![]);
     for (n, (_, text)) in lines.iter().enumerate() {
-        let own: Vec<String> = words(&lead(text), lang).into_iter().flat_map(|(k, _)| letters_of(k, lang)).collect();
+        let own: Vec<String> = words(&lead(&plain(text)), lang).into_iter().flat_map(|(k, _)| letters_of(k, lang)).collect();
         sizes.push(own.len());
         place.extend((0..own.len()).map(|i| (n, i)));
         keys.extend(own);

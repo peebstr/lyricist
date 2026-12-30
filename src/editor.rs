@@ -3,7 +3,7 @@ use std::{fs, path::{Path, PathBuf}};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::{audio::{self, Tags, replace}, draft::{self, Missing, Project, lrc}, text::sounds};
+use crate::{audio::{self, Tags, replace}, draft::{self, Missing, Project, lrc}, text::{bracketed_at, ends_in_kanji, mark_readings, plain, sounds, with_reading}};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Highlight(pub f64, pub String, pub bool);
@@ -33,6 +33,24 @@ impl From<&draft::Line> for Line {
 }
 
 impl Line {
+    fn mark_readings(&mut self) {
+        let whole: String = self.highlights.iter().map(|h| h.1.as_str()).collect();
+        let found = bracketed_at(&whole);
+        if found.is_empty() {
+            return;
+        }
+        let mut at = 0;
+        let mut joined: Vec<Highlight> = vec![];
+        for h in self.highlights.drain(..) {
+            let inside = found.iter().any(|r| r.start < at && at < r.end);
+            at += h.1.len();
+            if inside { joined.last_mut().unwrap().1 += &h.1 } else { joined.push(h) }
+        }
+        joined.iter_mut().for_each(|h| h.1 = mark_readings(&h.1));
+        self.highlights = joined;
+        self.text = mark_readings(&whole).trim().to_string();
+    }
+
     pub fn begin(&self) -> f64 {
         self.highlights[0].0
     }
@@ -141,7 +159,10 @@ impl Song {
         if info.title.is_empty() {
             info.title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         }
-        let saved = Saved::read(folder)?.unwrap_or_else(|| Saved { revision: 0, lines: project.lines.iter().map(Line::from).collect() });
+        let mut saved = Saved::read(folder)?.unwrap_or_else(|| Saved { revision: 0, lines: project.lines.iter().map(Line::from).collect() });
+        if project.language == "ja" {
+            saved.lines.iter_mut().for_each(Line::mark_readings);
+        }
         Ok(Self { path: path.into(), folder: folder.into(), info, language: project.language, missing: project.missing, duration, lines: saved.lines, revision: saved.revision, past: vec![], future: vec![] })
     }
 
@@ -234,14 +255,18 @@ impl Song {
         let l = &self.lines[n];
         let (Highlight(t, text, _), end) = (&l.highlights[i], l.word_end(i));
         let core = text.trim_end();
-        let first: usize = l.highlights[..i].iter().map(|h| h.1.len()).sum();
-        if l.units.iter().map(|u| u.1.as_str()).eq_chars(l.highlights.iter().map(|h| h.1.as_str())) {
+        if plain(core) != core {
+            return None;
+        }
+        let first: usize = l.highlights[..i].iter().map(|h| plain(&h.1).len()).sum();
+        let whole = |parts: &mut dyn Iterator<Item = &str>| plain(&parts.collect::<String>());
+        if whole(&mut l.units.iter().map(|u| u.1.as_str())) == whole(&mut l.highlights.iter().map(|h| h.1.as_str())) {
             let mut at = 0;
             for (start, unit) in &l.units {
                 if first < at && at < first + core.len() && t + 0.02 < *start && *start < end - 0.02 {
                     return Some((at - first, *start));
                 }
-                at += unit.len();
+                at += plain(unit).len();
             }
         }
         let size = core.chars().count();
@@ -265,6 +290,24 @@ impl Song {
         self.change(|s| {
             let next = s.lines[n].highlights.remove(i + 1);
             s.lines[n].highlights[i].1 += &next.1;
+        })
+    }
+
+    pub fn set_reading(&mut self, n: usize, i: usize, kana: &str, everywhere: bool) -> Result<()> {
+        let word = plain(&self.lines[n].highlights[i].1).trim().to_string();
+        self.change(|s| for (m, l) in s.lines.iter_mut().enumerate() {
+            let mut after_kanji = false;
+            let mut changed = false;
+            for (j, h) in l.highlights.iter_mut().enumerate() {
+                let after = std::mem::replace(&mut after_kanji, ends_in_kanji(&h.1));
+                if (m, j) == (n, i) || everywhere && plain(&h.1).trim() == word {
+                    h.1 = with_reading(&h.1, kana, after);
+                    changed = true;
+                }
+            }
+            if changed {
+                l.text = l.highlights.iter().map(|h| h.1.as_str()).collect::<String>().trim().to_string();
+            }
         })
     }
 
@@ -313,13 +356,6 @@ pub fn write_beside(path: &Path, folder: &Path, text: &str) -> Result<String> {
     replace(&ours, text.as_bytes())?;
     Ok(format!("Saved {name} next to the song."))
 }
-
-trait SameText<'a>: Iterator<Item = &'a str> + Sized {
-    fn eq_chars<'b>(self, other: impl Iterator<Item = &'b str>) -> bool {
-        self.flat_map(str::chars).eq(other.flat_map(str::chars))
-    }
-}
-impl<'a, I: Iterator<Item = &'a str>> SameText<'a> for I {}
 
 #[cfg(test)]
 mod tests {
@@ -373,5 +409,27 @@ mod tests {
         carry_edits(dir.path(), &old, &new).unwrap();
         let after = Saved::read(dir.path()).unwrap().unwrap();
         assert_eq!((after.lines[0].begin(), after.lines[1].begin(), after.revision), (0.9, 5.2, 4));
+    }
+
+    #[test]
+    fn lines_saved_with_bracketed_readings_are_fixed() {
+        let mut l = line(&[(1., "たとえ"), (2., "未来《すが》(あす)が"), (3., "時間"), (4., "(とき)"), (5., "も (ララ)")], 6.);
+        l.mark_readings();
+        assert_eq!(l.highlights.iter().map(|h| h.1.as_str()).collect::<Vec<_>>(), ["たとえ", "未来《あす》が", "時間《とき》", "も (ララ)"]);
+        assert_eq!(l.reading("ja").unwrap()[1], "asuga");
+    }
+
+    #[test]
+    fn a_reading_is_chosen_for_one_word_or_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines = vec![line(&[(1., "交響"), (2., "曲 "), (3., "が")], 4.), line(&[(5., "曲"), (6., "も")], 7.)];
+        let mut s = Song { path: "x".into(), folder: dir.path().into(), info: Tags::default(), language: "ja".into(), missing: vec![], duration: 9., lines, revision: 0, past: vec![], future: vec![] };
+        s.set_reading(0, 1, "うた", false).unwrap();
+        assert_eq!((s.lines[0].text.as_str(), s.lines[1].highlights[0].1.as_str()), ("交響｜曲《うた》 が", "曲"));
+        assert!(s.cut(0, 1).is_none() && s.cut(0, 0).is_some());
+        s.set_reading(0, 1, "うた", true).unwrap();
+        assert_eq!(s.lines[1].text, "曲《うた》も");
+        s.set_reading(0, 1, "", true).unwrap();
+        assert_eq!((s.lines[0].text.as_str(), s.lines[1].text.as_str()), ("交響曲 が", "曲も"));
     }
 }

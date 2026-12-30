@@ -202,6 +202,13 @@ impl Tagger {
         out
     }
 
+    pub fn readings(&self, text: &str) -> Vec<(usize, String)> {
+        self.system.prefixes(text.as_bytes()).into_iter().flat_map(|(n, tokens)| tokens.into_iter().map(move |t| (n, t))).filter_map(|(n, t)| {
+            let word = Word { surface: text[..n].to_string(), features: self.system.features(&t) };
+            word.kana().filter(|k| !k.is_empty()).map(|k| (n, k.to_string()))
+        }).collect()
+    }
+
     pub fn words(&self, text: &str) -> Vec<Word> {
         let size = u16_at(&self.matrix, 0) as usize;
         let join = |right: u16, left: u16| u16_at(&self.matrix, 4 + 2 * (right as usize + size * left as usize)) as i16 as i64;

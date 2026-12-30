@@ -313,17 +313,17 @@ impl Listened {
         let mut texts = vec![];
         // vote() settles ties in favour of the first transcript, and Qwen on the vocals was the most accurate.
         if let Some(language) = qwen_language(&lang).filter(|_| models::has_second_writer()) {
-            say("Writing down the words");
+            say("Listening to the words");
             let qwen = Qwen::start()?;
             for (name, clips) in [("vocals", &vocals), ("mix", &mix)] {
                 texts.push(("qwen".into(), name.into(), clips.iter().map(|c| qwen.hear(c, language)).collect::<Result<_>>()?));
             }
         }
-        say(if texts.is_empty() { "Writing down the words" } else { "Checking the words with a second model" });
+        say(if texts.is_empty() { "Listening to the words" } else { "Listening again with a second model" });
         for (name, clips) in [("vocals", &vocals), ("mix", &mix)] {
             texts.push(("whisper".into(), name.into(), whisper(clips, &lang)?.iter().map(whisper_text).collect()));
         }
-        say("Listening for each letter");
+        say("Finding when each letter is sung");
         let mut out = Self { version: VERSION, lang, spans, texts, vocals: emission(&sound.vocals)?, mix: emission(&sound.mix)? };
         // Both must have the same length on disk, and the two files can differ by a frame.
         let n = out.vocals.0.len().min(out.mix.0.len());

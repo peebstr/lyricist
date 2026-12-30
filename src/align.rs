@@ -123,6 +123,33 @@ fn path(em: &[f32], ids: &[usize]) -> Vec<Option<usize>> {
     out
 }
 
+fn stretch(em: &Emission, start: f64, end: f64) -> &[f32] {
+    let first = ((start.max(0.) / FRAME) as usize).min(em.frames());
+    let last = ((end.max(0.) / FRAME) as usize).clamp(first, em.frames());
+    &em.0[first * SIZE..last * SIZE]
+}
+
+pub fn likeness(em: &Emission, start: f64, end: f64, letters: &str) -> Option<f64> {
+    let em = stretch(em, start, end);
+    let ids: Vec<usize> = letters.chars().map(|c| LETTERS.find(c)).collect::<Option<_>>()?;
+    let repeats = ids.windows(2).filter(|w| w[0] == w[1]).count();
+    if ids.is_empty() || em.len() / SIZE < ids.len() + repeats {
+        return None;
+    }
+    let total: f64 = path(em, &ids).into_iter().enumerate().map(|(t, l)| em[t * SIZE + l.map_or(0, |l| ids[l])] as f64).sum();
+    Some(total / (em.len() / SIZE) as f64)
+}
+
+pub fn heard_letters(em: &Emission, start: f64, end: f64) -> String {
+    let mut last = 0;
+    stretch(em, start, end).chunks_exact(SIZE).filter_map(|row| {
+        let best = (0..STAR).reduce(|a, b| if row[b] > row[a] { b } else { a })?;
+        let new = best != last && best != 0;
+        last = best;
+        new.then(|| LETTERS.as_bytes()[best] as char)
+    }).collect()
+}
+
 pub fn align<S: AsRef<str>>(em: &Emission, start: f64, end: f64, pieces: &[S]) -> Option<Vec<(f64, f64, f64)>> {
     let first = ((start.max(0.) / FRAME) as usize).min(em.frames());
     let last = ((end.max(0.) / FRAME) as usize).clamp(first, em.frames());

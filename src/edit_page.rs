@@ -3,7 +3,7 @@ use std::{cell::{Cell, RefCell}, collections::HashMap, rc::{Rc, Weak}};
 use anyhow::{Result, anyhow, ensure};
 use gtk::{Align, cairo, gdk, gio, glib, pango, prelude::*};
 
-use crate::{draft, editor::{self, Line, Song}, look::*, player::{PEAK_RATE, Player, Sound, Source}};
+use crate::{draft, editor::{self, Line, Song}, look::*, player::{PEAK_RATE, Player, Sound, Source}, text};
 
 const BAR: f64 = 34.;
 const WAVE: f64 = 96.;
@@ -44,6 +44,7 @@ struct Editing {
     start: f64,
     end: f64,
     new: bool,
+    word: Option<usize>,
 }
 
 struct Widgets {
@@ -61,6 +62,7 @@ struct Widgets {
     why: gtk::Label,
     entry: gtk::Entry,
     hint: gtk::Label,
+    choices: gtk::Box,
     form: gtk::Box,
     line_tools: gtk::Box,
     loop_line: gtk::Button,
@@ -70,6 +72,7 @@ struct Widgets {
     loop_word: gtk::Button,
     split: gtk::Button,
     join: gtk::Button,
+    read: gtk::Button,
     overview: gtk::DrawingArea,
     score: gtk::DrawingArea,
     play: gtk::Button,
@@ -99,6 +102,7 @@ pub struct EditPage {
     staged: Cell<Option<(usize, usize)>>,
     base: RefCell<Option<(i32, cairo::ImageSurface)>>,
     busy: Cell<bool>,
+    found: RefCell<Vec<String>>,
     layouts: RefCell<HashMap<(String, i32), Laid>>,
     mouse: Cell<f64>,
     row: f64,
@@ -153,12 +157,13 @@ impl EditPage {
         let (before, stage, reading, after, why) = (label(&["near"]), label(&["stage"]), label(&["reading"]), label(&["near"]), label(&["quiet"]));
         stage.set_cursor_from_name(Some("pointer"));
         let (entry, hint) = (gtk::Entry::builder().css_classes(["words"]).build(), label(&["quiet"]));
-        let form = column(8, &[&entry, &hint]);
+        let choices = row(4, &[]);
+        let form = column(8, &[&entry, &choices, &hint]);
         let (loop_line, approve, change, add) = (button("loop line", "L"), button("looks right", "A"), button("change words", "Enter"), button("add line here", "I"));
         let line_tools = row(4, &[&loop_line, &approve, &change, &add]);
         let about = label(&["quiet"]);
-        let (loop_word, earlier, later, split, join) = (button("loop word", "W"), button("-10 ms", ","), button("+10 ms", "."), button("split", "S"), button("join next", "J"));
-        let word_tools = row(4, &[&loop_word, &earlier, &later, &split, &join]);
+        let (loop_word, earlier, later, split, join, read) = (button("loop word", "W"), button("-10 ms", ","), button("+10 ms", "."), button("split", "S"), button("join next", "J"), button("reading", "R"));
+        let word_tools = row(4, &[&loop_word, &earlier, &later, &split, &join, &read]);
         let middle = column(12, &[&before, &stage, &reading, &form, &after, &why, &line_tools, &about, &word_tools]);
         middle.set_valign(Align::Center);
         middle.set_hexpand(true);
@@ -190,7 +195,7 @@ impl EditPage {
                 player,
                 peaks: sound.peaks,
                 root,
-                w: Widgets { status, undo, redo, count, next, list, side, before, stage, sound: reading, after, why, entry, hint, form, line_tools, loop_line, approve, about, word_tools, loop_word, split, join, overview, score, play, clock: clock_label, speeds, sources },
+                w: Widgets { status, undo, redo, count, next, list, side, before, stage, sound: reading, after, why, entry, hint, choices, form, line_tools, loop_line, approve, about, word_tools, loop_word, split, join, read, overview, score, play, clock: clock_label, speeds, sources },
                 song: RefCell::new(song),
                 looks: RefCell::default(),
                 line: Cell::new(0),
@@ -205,6 +210,7 @@ impl EditPage {
                 staged: Cell::new(None),
                 base: RefCell::new(None),
                 busy: Cell::new(false),
+                found: RefCell::default(),
                 layouts: RefCell::default(),
                 mouse: Cell::new(0.),
                 row: row_height,
@@ -232,6 +238,7 @@ impl EditPage {
         click(&later, |p| p.nudge(0.01));
         click(&w.split, |p| p.split());
         click(&w.join, |p| p.join());
+        click(&w.read, |p| p.edit_reading());
         click(&w.play, |p| p.toggle());
         click(&w.speeds[0], |p| p.set_speed(0));
         click(&w.speeds[1], |p| p.set_speed(1));
@@ -248,6 +255,7 @@ impl EditPage {
         }
         w.list.connect_row_activated(on!(p, |_, r| p.pick(r.index() as usize, None, true)));
         w.entry.connect_activate(on!(p, |_| p.submit()));
+        w.entry.connect_changed(on!(p, |_| p.show_choices()));
         w.overview.set_draw_func(on!(p, |_, g, w, h| p.draw_overview(g, w, h)));
         w.score.set_draw_func(on!(p, |_, g, w, h| p.draw_score(g, w, h)));
         let press = gtk::GestureClick::new();
@@ -534,7 +542,7 @@ impl EditPage {
         if end - start < 0.3 {
             return self.say("There is no room for a line here.", true);
         }
-        self.editing.replace(Some(Editing { n, start, end, new }));
+        self.editing.replace(Some(Editing { n, start, end, new, word: None }));
         self.w.entry.set_text(&text);
         let what = if new { format!("New line, sung between {} and {}.", clock(start, 2), clock(end, 2)) } else { "Empty deletes the line.".into() };
         self.w.hint.set_label(&format!("{what} Enter times the words, Esc cancels."));
@@ -548,6 +556,74 @@ impl EditPage {
         self.update();
     }
 
+    fn edit_reading(self: &Rc<Self>) {
+        let (n, Some(i)) = (self.line.get(), self.word.get()) else { return };
+        let found = {
+            let song = self.song.borrow();
+            let l = &song.lines[n];
+            let word = &l.highlights[i].1;
+            if song.language != "ja" || !text::has_kanji(word) {
+                drop(song);
+                return self.say("Only words with kanji have a reading to choose.", false);
+            }
+            let following: String = l.highlights[i + 1..].iter().map(|h| h.1.as_str()).collect();
+            self.w.entry.set_text(&text::chosen_reading(word).unwrap_or_default());
+            draft::suggest_readings(&song.folder, word, &following, l.highlights[i].0, l.word_end(i))
+        };
+        self.stop_loop();
+        if self.player.playing() {
+            self.player.pause();
+        }
+        self.found.replace(found);
+        self.editing.replace(Some(Editing { n, start: 0., end: 0., new: false, word: Some(i) }));
+        self.w.hint.set_label("Type how it is sung, in kana or Latin letters. Tab takes the first one, Enter saves, Ctrl Enter saves it for this word in the whole song. Empty goes back to the usual reading.");
+        self.show_choices();
+        self.update();
+        self.w.entry.grab_focus();
+    }
+
+    fn matching(&self) -> Vec<String> {
+        let typed = self.w.entry.text();
+        let (kana, latin) = (text::kana_from(&typed).unwrap_or_default(), typed.trim().to_lowercase());
+        let saved = self.editing.borrow().as_ref().and_then(|e| text::chosen_reading(&self.song.borrow().lines[e.n].highlights[e.word?].1));
+        let all = latin.is_empty() || saved.is_some_and(|s| s == typed.as_str());
+        self.found.borrow().iter().filter(|k| all || k.starts_with(&kana) && !kana.is_empty() || text::latin(k).starts_with(&latin)).take(6).cloned().collect()
+    }
+
+    fn show_choices(self: &Rc<Self>) {
+        while let Some(old) = self.w.choices.first_child() {
+            self.w.choices.remove(&old);
+        }
+        let Some(i) = self.editing.borrow().as_ref().map(|e| e.word) else { return };
+        if i.is_none() {
+            return;
+        }
+        for kana in self.matching() {
+            let b = button(&kana, &text::latin(&kana));
+            let p = Rc::downgrade(self);
+            b.connect_clicked(move |_| if let Some(p) = p.upgrade() { p.save_reading(&kana, false) });
+            self.w.choices.append(&b);
+        }
+    }
+
+    fn save_reading(&self, kana: &str, everywhere: bool) {
+        let Some((n, i)) = self.editing.borrow().as_ref().and_then(|e| Some((e.n, e.word?))) else { return };
+        self.editing.replace(None);
+        self.leave_entry();
+        self.attempt(|s| s.set_reading(n, i, kana, everywhere));
+    }
+
+    fn submit_reading(&self, everywhere: bool) {
+        let typed = self.w.entry.text();
+        let Some((n, i)) = self.editing.borrow().as_ref().and_then(|e| Some((e.n, e.word?))) else { return };
+        let word = self.song.borrow().lines[n].highlights[i].1.clone();
+        match text::typed_reading(&word, &typed) {
+            _ if typed.trim().is_empty() => self.save_reading("", everywhere),
+            Some(kana) => self.save_reading(&kana, everywhere),
+            None => self.say("That is not kana, or Latin letters that spell kana.", true),
+        }
+    }
+
     fn leave_entry(&self) {
         if let Some(w) = self.root.root().and_downcast::<gtk::Window>() {
             gtk::prelude::GtkWindowExt::set_focus(&w, gtk::Widget::NONE);
@@ -555,6 +631,9 @@ impl EditPage {
     }
 
     fn submit(self: &Rc<Self>) {
+        if self.editing.borrow().as_ref().is_some_and(|e| e.word.is_some()) {
+            return self.submit_reading(false);
+        }
         let Some((n, start, end, new)) = self.editing.borrow().as_ref().map(|e| (e.n, e.start, e.end, e.new)) else { return };
         let text = self.w.entry.text().trim().replace(['<', '>'], "");
         if self.busy.get() {
@@ -633,7 +712,7 @@ impl EditPage {
                     self.w.list.append(&r);
                     r
                 });
-                let words: String = l.highlights.iter().enumerate().map(|(i, h)| format!("<span color='{}'>{}</span>", ink(l, i, &look.aside), escape(&h.1))).collect();
+                let words: String = l.highlights.iter().enumerate().map(|(i, h)| format!("<span color='{}'>{}</span>", ink(l, i, &look.aside), escape(&text::plain(&h.1)))).collect();
                 let mark = if l.approved { "✓" } else { match l.level.as_str() { "red" => "!", "yellow" => "?", _ => " " } };
                 let text = format!("<span color='{}'>{mark} {:>3}</span> <span color='{QUIET}'>{}</span>", tint(l), n + 1, clock(l.begin(), 0));
                 let (first, second) = (r.child().and_then(|b| b.first_child()), r.child().and_then(|b| b.last_child()));
@@ -698,16 +777,17 @@ impl EditPage {
         let look = &looks[n];
         let (mut out, mut spoken) = (String::new(), String::new());
         for (i, h) in l.highlights.iter().enumerate() {
-            let core = h.1.trim_end();
+            let shown = text::plain(&h.1);
+            let core = shown.trim_end();
             let own = ink(l, i, &look.aside);
             let style = if n == self.line.get() && Some(i) == self.word.get() {
                 format!("color='#000000' background='{own}'")
             } else {
                 format!("color='{}' alpha='{}'", if i + 1 == heard { NOW } else { own }, if i < heard { "100%" } else { "50%" })
             };
-            out += &format!("<span {style}>{}</span>{}", escape(core), &h.1[core.len()..]);
+            out += &format!("<span {style}>{}</span>{}", escape(core), &shown[core.len()..]);
             if let Some(read) = &look.reading {
-                let joined = song.language == "ko" && h.1.len() == core.len();
+                let joined = song.language == "ko" && shown.len() == core.len();
                 spoken += &format!("<span {style}>{}</span>{}", escape(&read[i]), if joined { "" } else { " " });
             }
         }
@@ -718,9 +798,9 @@ impl EditPage {
 
     fn describe(&self, song: &Song, n: usize) {
         let (l, w) = (&song.lines[n], &self.w);
-        let text = |n: Option<usize>| n.and_then(|n| song.lines.get(n)).map_or("", |l| l.text.as_str());
-        w.before.set_label(text(n.checked_sub(1)));
-        w.after.set_label(text(Some(n + 1)));
+        let near = |n: Option<usize>| n.and_then(|n| song.lines.get(n)).map_or(String::new(), |l| text::plain(&l.text));
+        w.before.set_label(&near(n.checked_sub(1)));
+        w.after.set_label(&near(Some(n + 1)));
         let editing = self.editing.borrow().is_some();
         w.stage.set_visible(!editing);
         w.form.set_visible(editing);
@@ -734,9 +814,10 @@ impl EditPage {
         w.word_tools.set_visible(word.is_some());
         if let Some(i) = word {
             let h = &l.highlights[i];
-            w.about.set_markup(&format!("<span color='{TEXT}'>{}</span>  {}  {:.2} s{}", escape(h.1.trim()), clock(h.0, 2), l.word_end(i) - h.0, if h.2 { format!("  <span color='{UNSURE}'>doubtful</span>") } else { String::new() }));
+            w.about.set_markup(&format!("<span color='{TEXT}'>{}</span>  {}  {:.2} s{}", escape(text::plain(&h.1).trim()), clock(h.0, 2), l.word_end(i) - h.0, if h.2 { format!("  <span color='{UNSURE}'>doubtful</span>") } else { String::new() }));
             w.split.set_sensitive(song.cut(n, i).is_some());
             w.join.set_sensitive(i + 1 < l.highlights.len());
+            w.read.set_visible(song.language == "ja" && text::has_kanji(&h.1));
         }
         if let Some(r) = w.list.row_at_index(n as i32) && w.list.selected_row().as_ref() != Some(&r) {
             w.list.select_row(Some(&r));
@@ -891,7 +972,8 @@ impl EditPage {
                     self.write(g, "?", x + 4., BAR + 20., UNSURE, 10);
                 }
                 // A word with too little room goes on a lower row, so the cramped ones stay readable.
-                let core = h.1.trim_end();
+                let shown = text::plain(&h.1);
+                let core = shown.trim_end();
                 let sound = look.reading.as_ref().map(|r| r[i].as_str()).filter(|r| *r != core && !r.is_empty());
                 let own_size = self.laid(core, 11).2;
                 let size = own_size.max(sound.map_or(0., |s| self.laid(s, 9).2));
@@ -910,7 +992,7 @@ impl EditPage {
                 let rest = x + room - 5. - at;
                 if r == 0 && rest > 5. {
                     paint(g, color);
-                    if core.len() == h.1.len() && i + 1 < l.highlights.len() {
+                    if core.len() == shown.len() && i + 1 < l.highlights.len() {
                         bar(g, at + rest / 2. - 3., WORDS - 5., 6., 1.5);
                     } else if rest > 24. {
                         bar(g, at, WORDS, rest, 1.);
@@ -1052,7 +1134,7 @@ impl EditPage {
         let (inside, index, _) = self.w.stage.layout().xy_to_index(((x - ox as f64) * pango::SCALE as f64) as i32, ((y - oy as f64) * pango::SCALE as f64) as i32);
         let n = self.shown();
         let mut at = 0;
-        let word = self.song.borrow().lines[n].highlights.iter().position(|h| { at += h.1.len(); (index as usize) < at });
+        let word = self.song.borrow().lines[n].highlights.iter().position(|h| { at += text::plain(&h.1).len(); (index as usize) < at });
         if let Some(i) = word.filter(|_| inside) {
             self.pick(n, Some(i), true);
             self.hear(n, i);
@@ -1066,8 +1148,18 @@ impl EditPage {
     pub fn key(self: &Rc<Self>, name: &str, state: gdk::ModifierType) -> bool {
         let (ctrl, shift) = (state.contains(gdk::ModifierType::CONTROL_MASK), state.contains(gdk::ModifierType::SHIFT_MASK));
         if self.editing.borrow().is_some() {
-            if name != "Escape" {
-                return false;
+            let reading = self.editing.borrow().as_ref().is_some_and(|e| e.word.is_some());
+            match name {
+                "Tab" if reading => {
+                    if let Some(first) = self.matching().first() {
+                        self.w.entry.set_text(first);
+                        self.w.entry.set_position(-1);
+                    }
+                    return true;
+                }
+                "Return" | "KP_Enter" if reading && ctrl => { self.submit_reading(true); return true }
+                "Escape" => {}
+                _ => return false,
             }
             if !self.busy.get() {
                 self.close_edit();
@@ -1088,6 +1180,7 @@ impl EditPage {
             ("a", _) => self.approve(),
             ("s", _) => self.split(),
             ("j", _) => self.join(),
+            ("r", _) => self.edit_reading(),
             ("v", _) => self.choose(if self.player.source() == Source::Song { Source::Voice } else { Source::Song }),
             ("i", _) => self.edit(true),
             ("Return" | "KP_Enter", _) => self.edit(false),

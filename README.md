@@ -24,6 +24,7 @@ Lines the engine isn't sure about are yellow or red, with the reason next to the
 - Drag a word on the waveform, or move it 0.01 s at a time with `,` and `.`.
 - Split and join words, change the text of a line, or add a missing one. Lyricist times the new words for you.
 - Every change is saved and can be undone.
+- When a kanji is sung with an unusual reading, pick the word and press `R`. Type the reading in kana or Latin letters, or take a suggestion. They come from the dictionary, with the ones closest to the singing first.
 
 Press `?` in the app for all the keys.
 
@@ -36,6 +37,8 @@ The format is enhanced LRC, which has a time for each word:
 ```
 [00:05.12]<00:05.12>Amazing <00:06.80>grace<00:08.30>
 ```
+
+A reading you chose is written after the word, as in `運命《さだめ》`. Kana in brackets straight after a kanji, as in `未来(あす)`, is taken as its reading too.
 
 [Peebify](https://github.com/peebstr/peebify), my music player for iPhone, lights up the words from it. Players that only know plain LRC may show the times inside the text.
 

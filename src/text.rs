@@ -76,6 +76,129 @@ fn kana_letters(s: &str) -> String {
     out
 }
 
+pub fn latin(kana: &str) -> String {
+    re!("っ([a-z])").replace_all(&kana_letters(kana), |m: &Captures<str>| if &m[1] == "c" { "tc".into() } else { m[1].repeat(2) }).into_owned()
+}
+
+pub fn kana_from(typed: &str) -> Option<String> {
+    static TABLE: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
+        let mut out = HashMap::new();
+        for (kana, latin) in KANA.split(' ').map(|x| x.split_at(x.find(|c: char| c.is_ascii()).unwrap())).filter(|(k, _)| !["ゃ", "ゅ", "ょ", "ぁ", "ぃ", "ぅ", "ぇ", "ぉ", "ゎ", "ゕ"].contains(k)) {
+            out.entry(latin).or_insert(kana);
+        }
+        out
+    });
+    let typed = hiragana(&typed.trim().to_lowercase());
+    let (mut out, mut rest) = (String::new(), typed.as_str());
+    while let Some(c) = rest.chars().next() {
+        if ('ぁ'..='ゖ').contains(&c) || c == 'ー' {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        } else if let Some((n, kana)) = [3, 2, 1].into_iter().find_map(|n| rest.get(..n).filter(|r| *r != "n").and_then(|r| TABLE.get(r)).map(|k| (n, *k))) {
+            out += kana;
+            rest = &rest[n..];
+        } else if c == 'n' {
+            out.push('ん');
+            rest = rest[1..].trim_start_matches('\'');
+        } else if c.is_ascii_alphabetic() && rest[1..].starts_with(if c == 't' && rest[1..].starts_with("ch") { 'c' } else { c }) {
+            out.push('っ');
+            rest = &rest[1..];
+        } else {
+            return None;
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+// Only kana after kanji is a reading. Korean and Chinese put titles in the same brackets.
+fn ruby() -> &'static Regex {
+    re!("(?:｜([^｜《》\\s]+)|([々〆一-鿿]+))《([ぁ-ゖァ-ヺー]+)》")
+}
+
+pub fn plain(text: &str) -> String {
+    ruby().replace_all(text, "$1$2").into_owned()
+}
+
+fn bracketed() -> &'static Regex {
+    re!("([々〆一-鿿]+)(?:《[ぁ-ゖァ-ヺー]+》)?[(（]([ぁ-ゖァ-ヺー]+)[)）]")
+}
+
+pub fn bracketed_at(text: &str) -> Vec<std::ops::Range<usize>> {
+    bracketed().find_iter(text).flatten().filter(|m| mark_readings(m.as_str()) != m.as_str()).map(|m| m.range()).collect()
+}
+
+// Many lyrics write 未来(あす) for a word sung another way. Backing vocals usually have a space before the bracket.
+pub fn mark_readings(text: &str) -> String {
+    bracketed().replace_all(text, |m: &Captures<str>| {
+        let first = m[2].chars().next();
+        let sound = m[2].chars().count() > 1 && m[2].chars().all(|c| Some(c) == first || c == 'ー');
+        if sound || m[2].chars().count() > 4 * m[1].chars().count() { m[0].to_string() } else { format!("{}《{}》", &m[1], &m[2]) }
+    }).into_owned()
+}
+
+pub fn chosen_reading(text: &str) -> Option<String> {
+    ruby().captures(text).ok().flatten().map(|m| m[3].to_string())
+}
+
+fn written(word: &str) -> Option<std::ops::Range<usize>> {
+    let mut found = word.char_indices().filter(|(_, c)| kanji(c.encode_utf8(&mut [0; 4])));
+    let (start, first) = found.next()?;
+    let (last, c) = found.next_back().unwrap_or((start, first));
+    Some(start..last + c.len_utf8())
+}
+
+pub fn with_reading(word: &str, kana: &str, after_kanji: bool) -> String {
+    let word = plain(word);
+    let Some(at) = written(&word).filter(|_| !kana.is_empty()) else { return word };
+    let bar = if after_kanji && at.start == 0 || !word[at.clone()].chars().all(|c| kanji(c.encode_utf8(&mut [0; 4]))) { "｜" } else { "" };
+    format!("{}{bar}{}《{kana}》{}", &word[..at.start], &word[at.clone()], &word[at.end..])
+}
+
+pub fn ends_in_kanji(text: &str) -> bool {
+    has(re!("[々〆一-鿿]$"), &plain(text))
+}
+
+pub fn typed_reading(word: &str, typed: &str) -> Option<String> {
+    let kana = kana_from(typed)?;
+    let word = plain(word);
+    let at = written(&word)?;
+    let own = |s: &str| hiragana(s).chars().filter(|c| ('ぁ'..='ゖ').contains(c) || *c == 'ー').collect::<String>();
+    let (before, after) = (own(&word[..at.start]), own(&word[at.end..]));
+    let inner = kana.strip_prefix(before.as_str()).and_then(|k| k.strip_suffix(after.as_str())).filter(|k| !k.is_empty());
+    Some(inner.unwrap_or(&kana).to_string())
+}
+
+pub fn has_kanji(word: &str) -> bool {
+    kanji(word)
+}
+
+pub fn readings(word: &str, following: &str) -> Vec<String> {
+    let word = plain(word);
+    let Some(at) = written(&word) else { return vec![] };
+    let rest = format!("{}{}", &word[at.start..], if word.ends_with(' ') { String::new() } else { plain(following) });
+    let size = at.len();
+    let mut out: Vec<String> = vec![];
+    let mut usual = vec![(0, String::new())];
+    for w in TAGGER.words(&rest) {
+        let (length, kana) = usual.last().unwrap();
+        let Some(own) = w.kana().filter(|_| *length < size) else { break };
+        usual.push((length + w.surface.len(), kana.clone() + own));
+    }
+    for (length, kana) in usual.into_iter().chain(TAGGER.readings(&rest)) {
+        if length < size || kanji(&rest[size..length]) {
+            continue;
+        }
+        if let Some(own) = hiragana(&kana).strip_suffix(&hiragana(&rest[size..length])) && !own.is_empty() && !out.iter().any(|o| o == own) {
+            out.push(own.to_string());
+        }
+    }
+    out
+}
+
+pub fn letters_with(word: &str, kana: &str) -> String {
+    units(&with_reading(word, kana, false), "ja").iter().map(|u| u.roman.as_str()).collect()
+}
+
 pub fn key(word: &str, lang: &str) -> String {
     let mut word = word.to_lowercase().replace('’', "'");
     if lang == "ja" {
@@ -239,6 +362,46 @@ fn kana_units(word: &Word) -> Vec<(String, Option<String>)> {
     }
 }
 
+fn with_chosen(raw: &str, pieces: Vec<(String, String, f64)>) -> Vec<(String, String, f64)> {
+    let mut marks = vec![];
+    let mut hidden = 0;
+    for m in ruby().captures_iter(raw).flatten() {
+        let (all, own) = (m.get(0).unwrap(), m.get(1).or(m.get(2)).unwrap());
+        let start = all.start() - hidden;
+        marks.push((start, start + own.as_str().len(), all.as_str(), m[3].to_string()));
+        hidden += all.as_str().len() - own.as_str().len();
+    }
+    let (mut out, mut at) = (vec![], 0);
+    let mut marks = marks.into_iter().peekable();
+    for (text, roman, begins) in pieces {
+        let (start, end) = (at, at + text.len());
+        at = end;
+        let mut from = start;
+        while let Some((a, b, shown, kana)) = marks.next_if(|m| m.0 < end) {
+            if a > from {
+                let own = &text[from - start..a - start];
+                out.push((own.to_string(), letters(own, "ja", None), if from == start { begins } else { 0. }));
+            }
+            out.push((shown.to_string(), letters("", "ja", Some(&kana)), if a == start { begins } else { 0. }));
+            from = b;
+        }
+        if from == start && covered(&out) <= start {
+            out.push((text, roman, begins));
+        } else {
+            let from = from.max(covered(&out));
+            if from < end {
+                let own = &text[from - start..];
+                out.push((own.to_string(), letters(own, "ja", None), 0.));
+            }
+        }
+    }
+    out
+}
+
+fn covered(pieces: &[(String, String, f64)]) -> usize {
+    pieces.iter().map(|p| plain(&p.0).len()).sum()
+}
+
 // begins: how strongly a highlight should begin here, 0 inside a word. A space ends a word.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Unit {
@@ -267,7 +430,8 @@ pub fn units(line: &str, lang: &str) -> Vec<Unit> {
         let mut pieces: Vec<(String, String, f64)> = vec![];
         let first = |i: usize| if i == 0 { 1.5 } else { 0. };
         if lang == "ja" && japanese(chunk) {
-            for w in TAGGER.words(chunk) {
+            let (raw, chunk) = (chunk, plain(chunk));
+            for w in TAGGER.words(&chunk) {
                 let (kind, detail) = w.kind();
                 let minor = ["助詞", "助動詞", "接尾辞"].contains(&kind) || detail == "非自立可能";
                 for (i, (text, kana)) in kana_units(&w).into_iter().enumerate() {
@@ -284,6 +448,7 @@ pub fn units(line: &str, lang: &str) -> Vec<Unit> {
                     at += p.0.len();
                 }
             }
+            pieces = with_chosen(raw, pieces);
         } else if hangul(chunk) {
             for (i, m) in re!("[가-힣]|[^가-힣]+").find_iter(chunk).flatten().enumerate() {
                 pieces.push((m.as_str().into(), letters(m.as_str(), "ko", None), first(i)));
@@ -479,6 +644,33 @@ mod tests {
         assert_eq!(flags("(Hey you)"), "..");
         assert_eq!(lead("Get out (he's all) of"), "Get out of");
         assert_eq!(lead("(Hey)"), "(Hey)");
+    }
+
+    #[test]
+    fn a_chosen_reading_replaces_the_usual_one() {
+        let us = units("この生命《いのち》ある", "ja");
+        assert_eq!(us.iter().map(|u| u.roman.as_str()).collect::<Vec<_>>(), ["ko", "no", "inochi", "a", "ru"]);
+        assert_eq!(us.iter().map(|u| u.text.as_str()).collect::<String>(), "この生命《いのち》ある");
+        assert_eq!(sounds("生命《いのち》ある", "ja").unwrap().concat(), "inochiaru");
+        assert_eq!(units("交響｜曲《うた》が", "ja").iter().map(|u| u.roman.as_str()).collect::<String>(), "koukyouutaga");
+        assert_eq!(plain("時間《とき》が｜取り引き《とりひき》"), "時間が取り引き");
+        assert_eq!(plain("노래《제목》 歌《曲》"), "노래《제목》 歌《曲》");
+    }
+
+    #[test]
+    fn readings_are_written_beside_their_kanji() {
+        assert_eq!(with_reading("思い出せ ", "おもいだ", false), "｜思い出《おもいだ》せ ");
+        assert_eq!(with_reading("曲", "うた", true), "｜曲《うた》");
+        assert_eq!(with_reading("運命《さだめ》の", "", false), "運命の");
+        assert_eq!(typed_reading("聴こえ", "kikoe").as_deref(), Some("き"));
+        assert_eq!(typed_reading("者", "もの").as_deref(), Some("もの"));
+        assert_eq!(["kitto", "shin'ai", "matchi", "ryokan", "xx1"].map(kana_from), [Some("きっと".into()), Some("しんあい".into()), Some("まっち".into()), Some("りょかん".into()), None]);
+        assert!(readings("聴", "こえてる").contains(&"き".into()));
+        assert_eq!(readings("降", "る雨は")[0], "ふ");
+        assert_eq!(latin("きっと"), "kitto");
+        assert!(readings("生命", "ある").contains(&"いのち".into()));
+        assert_eq!(mark_readings("たとえ時間(とき)が現在（いま）を"), "たとえ時間《とき》が現在《いま》を");
+        assert_eq!(mark_readings("夏の空 (ラララ) 愛(ああー)"), "夏の空 (ラララ) 愛(ああー)");
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::look::*;
 const KEYS: [(&str, &[(&str, &str)]); 4] = [
     ("Songs", &[("Enter", "open the song, or make its lyrics"), ("Ctrl Enter", "make lyrics for every selected song"), ("Ctrl or Shift click", "select more songs"), ("Ctrl F or /", "search"), ("Esc", "clear the search")]),
     ("Listen", &[("Space", "play or pause"), ("L", "loop the line"), ("W", "loop the word"), ("[ and ]", "slower and faster"), ("V", "voice alone or full song"), ("Left, Right", "move 0.01 s, with Shift 0.1 s, with Ctrl 1 s")]),
-    ("Correct", &[("Up, Down", "previous and next line"), ("Tab", "next word, with Shift the one before"), (", and .", "word 0.01 s earlier or later"), ("S", "split a word in two"), ("J", "join a word with the next"), ("Enter", "change the words of a line, empty deletes it"), ("I", "add a line here"), ("A", "mark the line as right"), ("N", "next line to check"), ("Ctrl Z", "undo, with Shift redo")]),
+    ("Correct", &[("Up, Down", "previous and next line"), ("Tab", "next word, with Shift the one before"), (", and .", "word 0.01 s earlier or later"), ("S", "split a word in two"), ("J", "join a word with the next"), ("R", "choose how a kanji is read"), ("Enter", "change the words of a line, empty deletes it"), ("I", "add a line here"), ("A", "mark the line as right"), ("N", "next line to check"), ("Ctrl Z", "undo, with Shift redo")]),
     ("Finish", &[("Ctrl S", "write the lyrics into the song"), ("Esc", "back to the songs"), ("Ctrl Q", "quit")]),
 ];
 

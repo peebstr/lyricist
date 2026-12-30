@@ -3,7 +3,7 @@ use std::{fs, path::{Path, PathBuf}};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::{align::{Emission, align, emission}, audio::{self, RATE, data}, editor, hear::{Listened, Said, Sound, percentile, sung}, lyrics, models, re, text::{Unit, group, has, mark_backing, units}};
+use crate::{align::{Emission, align, emission, heard_letters, likeness}, audio::{self, RATE, data}, editor, hear::{Listened, Said, Sound, percentile, sung}, lyrics, models, re, text::{Unit, letters_with, mark_readings, readings, typed_reading, group, has, mark_backing, units}};
 
 const FITS: f64 = 0.4;
 
@@ -524,13 +524,29 @@ fn hear_closely(vocals: &Path, start: f64, end: f64) -> Result<([Emission; 3], f
     Ok(([emission(&a)?, emission(&b)?, emission(&c)?], begin))
 }
 
+pub fn suggest_readings(folder: &Path, word: &str, following: &str, start: f64, end: f64) -> Vec<String> {
+    let found = readings(word, following);
+    let Some(heard) = Listened::load(folder) else { return found };
+    let fit = |kana: &str| {
+        let letters = letters_with(word, kana);
+        [&heard.vocals, &heard.mix].iter().map(|em| likeness(em, start, end, &letters).unwrap_or(f64::NEG_INFINITY)).sum::<f64>()
+    };
+    let mut ranked: Vec<(f64, String)> = found.into_iter().map(|k| (fit(&k), k)).collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out: Vec<String> = ranked.into_iter().map(|r| r.1).collect();
+    if let Some(own) = typed_reading(word, &heard_letters(&heard.vocals, start, end)) && !out.contains(&own) {
+        out.insert(out.len().min(5), own);
+    }
+    out
+}
+
 pub fn retime(song: &Path, folder: &Path, lang: &str, text: &str, start: f64, end: f64) -> Result<Option<Line>> {
     let in_use = audio::in_use()?;
     let (sound, heard, vocals) = listen(song, folder, Some(lang), &|_| {})?;
     let mut level = loudness(&sound.vocals);
     level.truncate(step(end));
     let timer = Timer { heard: &heard, level: &level, listen: &|a, b| hear_closely(&vocals, a, b) };
-    let mut line = timer.time(&[text.to_string()], &[start], &[(0., 0.)])?.pop();
+    let mut line = timer.time(&[mark_readings(text)], &[start], &[(0., 0.)])?.pop();
     if let Some(l) = &mut line {
         l.agree = Some(1.);
         rate(l);
