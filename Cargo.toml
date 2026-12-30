@@ -1,0 +1,31 @@
+[package]
+name = "lyricist"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Word by word lyrics for the songs on your computer"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2.5.0"
+base64 = "0.22"
+fancy-regex = "0.22"
+gst = { package = "gstreamer", version = "0.25" }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_16"] }
+libc = "0.2.192"
+lofty = "0.26"
+memmap2 = "0.9"
+ort = { version = "=2.0.0-rc.15", features = ["webgpu"] }
+pangocairo = "0.22.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tempfile = "3"
+ureq = { version = "3", features = ["json"] }
+uroman = "0.7"
+
+[profile.dev]
+opt-level = 2
+debug = 0
+
+[profile.release]
+debug = 0

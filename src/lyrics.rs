@@ -1,0 +1,148 @@
+use serde::Deserialize;
+
+use crate::{hear::{Said, pairs, percentile}, re, text::{has, key, lead, words}};
+
+pub type Known = Vec<(Option<f64>, String)>;
+
+pub fn parse(text: &str) -> Known {
+    let mut out: Known = vec![];
+    for raw in text.lines() {
+        if has(re!(r"(?i)^\s*[\[(](intro|verse|pre-?chorus|chorus|bridge|outro|hook|refrain|interlude|instrumental)\b.*[\])]\s*$"), raw) || has(re!(r"(?i)^\s*\[[a-z#]+:"), raw) {
+            continue;
+        }
+        let line = re!(r"\[\d+:[\d.]+\]|<[^>]*>").replace_all(raw, "").split_whitespace().collect::<Vec<_>>().join(" ");
+        if !has(re!(r"\w"), &line) {
+            continue;
+        }
+        let from = out.len();
+        for m in re!(r"\[(\d+):(\d+(?:\.\d+)?)\]").captures_iter(raw).flatten() {
+            out.push((Some(m[1].parse::<f64>().unwrap() * 60. + m[2].parse::<f64>().unwrap()), line.clone()));
+        }
+        if out.len() == from {
+            out.push((None, line));
+        }
+    }
+    if out.iter().all(|x| x.0.is_some()) {
+        out.sort_by(|a, b| a.0.unwrap().total_cmp(&b.0.unwrap()));
+    } else {
+        out.iter_mut().for_each(|x| x.0 = None);
+    }
+    out
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Found {
+    id: u64,
+    duration: Option<f64>,
+    synced_lyrics: Option<String>,
+    plain_lyrics: Option<String>,
+}
+
+// Only the title and artist are sent.
+pub fn lookup(title: &str, artist: &str, duration: f64) -> anyhow::Result<Vec<(String, String)>> {
+    if title.is_empty() || artist.is_empty() {
+        return Ok(vec![]);
+    }
+    let title = re!(r"(?i)\s*[(\[](feat|ft|with)\b.*?[)\]]").replace_all(title, "");
+    let cut = re!(r"\s+feat\.?\s|;").find(artist)?.map_or(artist.len(), |m| m.start());
+    let found: Vec<Found> = ureq::get("https://lrclib.net/api/search").query("track_name", &*title).query("artist_name", &artist[..cut]).header("User-Agent", "lyricist/0.2")
+        .config().timeout_global(Some(std::time::Duration::from_secs(20))).build().call()?.body_mut().read_json()?;
+    let off = |x: &Found| (x.duration.unwrap_or(0.) - duration).abs();
+    let given = |x: &Option<String>| x.clone().filter(|t| !t.is_empty());
+    let mut found: Vec<Found> = found.into_iter().filter(|x| off(x) <= 3.).collect();
+    found.sort_by(|a, b| given(&a.synced_lyrics).is_none().cmp(&given(&b.synced_lyrics).is_none()).then(off(a).total_cmp(&off(b))));
+    let mut out: Vec<(String, String)> = vec![];
+    for x in &found {
+        if let Some(text) = given(&x.synced_lyrics).or_else(|| given(&x.plain_lyrics)) && !out.iter().any(|o| o.1 == text) {
+            out.push((format!("LRCLIB {}", x.id), text));
+        }
+    }
+    out.truncate(5);
+    Ok(out)
+}
+
+fn letters_of(k: String, lang: &str) -> Vec<String> {
+    if lang == "en" { vec![k] } else { k.chars().map(String::from).collect() }
+}
+
+pub struct Placed {
+    pub fit: f64,
+    pub starts: Vec<f64>,
+    pub share: Vec<f64>,
+    pub shift: Option<f64>,
+}
+
+pub fn place(lines: &Known, heard: &[Said], lang: &str) -> Placed {
+    let (mut keys, mut place, mut sizes) = (vec![], vec![], vec![]);
+    for (n, (_, text)) in lines.iter().enumerate() {
+        let own: Vec<String> = words(&lead(text), lang).into_iter().flat_map(|(k, _)| letters_of(k, lang)).collect();
+        sizes.push(own.len());
+        place.extend((0..own.len()).map(|i| (n, i)));
+        keys.extend(own);
+    }
+    let (mut sounds, mut times) = (vec![], vec![]);
+    for w in heard {
+        let own = letters_of(key(&w.text, lang), lang);
+        times.extend((0..own.len()).map(|i| w.start + (w.end - w.start) * i as f64 / own.len() as f64));
+        sounds.extend(own);
+    }
+    let pace = if lang == "en" { 0.3 } else { 0.17 };
+    let mut hits: Vec<Vec<f64>> = vec![vec![]; lines.len()];
+    for pair in pairs(&keys, &sounds).0 {
+        if let (Some(a), Some(b)) = pair && keys[a] == sounds[b] {
+            let (n, i) = place[a];
+            hits[n].push(times[b] - i as f64 * pace);
+        }
+    }
+    let share: Vec<f64> = hits.iter().zip(&sizes).map(|(h, &s)| h.len() as f64 / s.max(1) as f64).collect();
+    let mut starts: Vec<Option<f64>> = hits.iter().zip(&share).map(|(h, &s)| if s >= 0.3 { h.first().copied() } else { None }).collect();
+    let mut shift = None;
+    if let Some(given) = lines.iter().map(|x| x.0).collect::<Option<Vec<f64>>>() {
+        let gaps: Vec<f64> = starts.iter().zip(&given).filter_map(|(s, t)| s.map(|s| s - t)).collect();
+        if gaps.len() >= 5 {
+            let middle = percentile(&gaps, 50.);
+            if gaps.iter().filter(|g| (**g - middle).abs() < 1.).count() as f64 >= 0.6 * gaps.len() as f64 {
+                shift = Some(middle);
+                starts = given.iter().map(|t| Some(t + middle)).collect();
+            }
+        }
+    }
+    let at: Vec<(usize, f64)> = starts.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))).collect();
+    let mut last = f64::NEG_INFINITY;
+    let starts = if at.is_empty() { vec![] } else {
+        (0..lines.len()).map(|i| {
+            let next = at.partition_point(|x| x.0 < i);
+            let t = if next == 0 { at[0].1 } else if next == at.len() { at[next - 1].1 } else {
+                let (a, b) = (at[next - 1], at[next]);
+                a.1 + (b.1 - a.1) * (i - a.0) as f64 / (b.0 - a.0) as f64
+            };
+            last = t.max(last);
+            last
+        }).collect()
+    };
+    Placed { fit: hits.iter().map(Vec::len).sum::<usize>() as f64 / keys.len().max(1) as f64, starts, share, shift }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_lines_with_and_without_times() {
+        assert_eq!(parse("[ar:X]\n[Chorus]\n[00:01.00]<00:01.00>Hel<00:01.20>lo (oh yeah)\n[00:03.00](Hey)\n"), [(Some(1.), "Hello (oh yeah)".into()), (Some(3.), "(Hey)".into())]);
+        assert_eq!(parse("One\n\nTwo"), [(None, "One".into()), (None, "Two".into())]);
+    }
+
+    #[test]
+    fn finds_the_shift_and_rejects_other_songs() {
+        let names = ["red blue", "green gold", "black white", "pink grey", "brown teal", "lime rust"];
+        let heard: Vec<Said> = names.iter().enumerate().flat_map(|(i, l)| l.split(' ').enumerate().map(move |(j, w)| {
+            let start = 10. + 5. * i as f64 + j as f64 * 0.3;
+            Said { text: w.into(), start, end: start + 0.2, share: 1., other: vec![] }
+        })).collect();
+        let found = place(&names.iter().enumerate().map(|(i, l)| (Some(5. * i as f64), l.to_string())).collect(), &heard, "en");
+        assert!(found.fit == 1. && (found.shift.unwrap() - 10.).abs() < 0.01 && (found.starts[2] - 20.).abs() < 0.01);
+        assert_eq!(place(&vec![(None, "nothing here matches".into())], &heard, "en").fit, 0.);
+    }
+}

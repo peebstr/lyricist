@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lyricist
+Comment=Time lyrics to songs, word by word
+Exec=lyricist edit %f
+Icon=local.lyricist
+Categories=AudioVideo;Audio;GTK;
+MimeType=audio/flac;audio/mpeg;audio/ogg;audio/x-opus+ogg;audio/mp4;audio/x-wav;
+StartupWMClass=local.lyricist
