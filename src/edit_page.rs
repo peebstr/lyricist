@@ -23,7 +23,7 @@ enum Kind {
 enum Hit {
     Word(usize, usize),
     Line(usize),
-    End(usize),
+    End(usize, bool),
 }
 
 struct Drag {
@@ -43,6 +43,7 @@ struct Editing {
     n: usize,
     start: f64,
     end: f64,
+    until: f64,
     new: bool,
     word: Option<usize>,
 }
@@ -107,6 +108,7 @@ pub struct EditPage {
     mouse: Cell<f64>,
     row: f64,
     height: f64,
+    aside: f64,
 }
 
 fn tint(l: &Line) -> &'static str {
@@ -130,7 +132,7 @@ fn bar(g: &cairo::Context, x: f64, y: f64, w: f64, h: f64) {
 impl EditPage {
     pub fn new(song: Song, mut sound: Sound, back: impl Fn() + 'static) -> Result<Rc<Self>> {
         let reads = song.lines.iter().any(|l| l.reading(&song.language).is_some());
-        let (row_height, height) = if reads { (36., 306.) } else { (21., 246.) };
+        let (row_height, height) = if reads { (36., 364.) } else { (21., 296.) };
 
         let status = line(&["quiet"]);
         status.set_hexpand(true);
@@ -147,7 +149,8 @@ impl EditPage {
         count.set_hexpand(true);
         let next = button("next", "N");
         let list = gtk::ListBox::builder().focusable(false).build();
-        let side = gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).focusable(false).build();
+        let side = scroller(&list);
+        side.set_focusable(false);
         let head = row(4, &[&count, &next]);
         margins(&head, 12, 8, 0, 0);
         let left = column(4, &[&head, &side]);
@@ -215,13 +218,11 @@ impl EditPage {
                 mouse: Cell::new(0.),
                 row: row_height,
                 height,
+                aside: height - if reads { 58. } else { 50. },
         });
         slot.replace(Rc::downgrade(&page));
 
-        let click = |b: &gtk::Button, act: fn(&Rc<Self>)| {
-            let p = Rc::downgrade(&page);
-            b.connect_clicked(move |_| if let Some(p) = p.upgrade() { act(&p) });
-        };
+        let click = |b: &gtk::Button, act: fn(&Rc<Self>)| { b.connect_clicked(on!(&page, p, |_| act(&p))); };
         songs.connect_clicked(move |_| back());
         let w = &page.w;
         click(&w.undo, |p| p.undo(false));
@@ -240,35 +241,28 @@ impl EditPage {
         click(&w.join, |p| p.join());
         click(&w.read, |p| p.edit_reading());
         click(&w.play, |p| p.toggle());
-        click(&w.speeds[0], |p| p.set_speed(0));
-        click(&w.speeds[1], |p| p.set_speed(1));
-        click(&w.speeds[2], |p| p.set_speed(2));
-        click(&w.speeds[3], |p| p.set_speed(3));
+        for (i, b) in w.speeds.iter().enumerate() {
+            b.connect_clicked(on!(&page, p, |_| p.set_speed(i)));
+        }
         click(&w.sources[0].1, |p| p.choose(Source::Voice));
         click(&w.sources[1].1, |p| p.choose(Source::Song));
 
-        macro_rules! on {
-            ($p:ident, |$($a:pat_param),*| $body:expr) => {{
-                let weak = Rc::downgrade(&page);
-                move |$($a),*| if let Some($p) = weak.upgrade() { $body }
-            }};
-        }
-        w.list.connect_row_activated(on!(p, |_, r| p.pick(r.index() as usize, None, true)));
-        w.entry.connect_activate(on!(p, |_| p.submit()));
-        w.entry.connect_changed(on!(p, |_| p.show_choices()));
-        w.overview.set_draw_func(on!(p, |_, g, w, h| p.draw_overview(g, w, h)));
-        w.score.set_draw_func(on!(p, |_, g, w, h| p.draw_score(g, w, h)));
+        w.list.connect_row_activated(on!(&page, p, |_, r| p.pick(r.index() as usize, None, true)));
+        w.entry.connect_activate(on!(&page, p, |_| p.submit()));
+        w.entry.connect_changed(on!(&page, p, |_| p.show_choices()));
+        w.overview.set_draw_func(on!(&page, p, |_, g, w, h| p.draw_overview(g, w, h)));
+        w.score.set_draw_func(on!(&page, p, |_, g, w, h| p.draw_score(g, w, h)));
         let press = gtk::GestureClick::new();
-        press.connect_pressed(on!(p, |_, _, x, y| p.stage_pressed(x, y)));
+        press.connect_pressed(on!(&page, p, |_, _, x, y| p.stage_pressed(x, y)));
         w.stage.add_controller(press);
         let jump = gtk::GestureDrag::new();
-        jump.connect_drag_begin(on!(p, |_, x, _| p.jump(x)));
-        jump.connect_drag_update(on!(p, |g, x, _| p.jump(g.start_point().map_or(0., |s| s.0) + x)));
+        jump.connect_drag_begin(on!(&page, p, |_, x, _| p.jump(x)));
+        jump.connect_drag_update(on!(&page, p, |g, x, _| p.jump(g.start_point().map_or(0., |s| s.0) + x)));
         w.overview.add_controller(jump);
         let drag = gtk::GestureDrag::new();
-        drag.connect_drag_begin(on!(p, |_, x, y| p.drag_begin(x, y)));
-        drag.connect_drag_update(on!(p, |_, x, _| p.drag_update(x)));
-        drag.connect_drag_end(on!(p, |_, _, _| p.drag_end()));
+        drag.connect_drag_begin(on!(&page, p, |_, x, y| p.drag_begin(x, y)));
+        drag.connect_drag_update(on!(&page, p, |_, x, _| p.drag_update(x)));
+        drag.connect_drag_end(on!(&page, p, |_, _, _| p.drag_end()));
         w.score.add_controller(drag);
         let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         let weak = Rc::downgrade(&page);
@@ -280,7 +274,7 @@ impl EditPage {
         });
         w.score.add_controller(wheel);
         let hover = gtk::EventControllerMotion::new();
-        hover.connect_motion(on!(p, |_, x, y| p.hover(x, y)));
+        hover.connect_motion(on!(&page, p, |_, x, y| p.hover(x, y)));
         w.score.add_controller(hover);
         let weak = Rc::downgrade(&page);
         page.root.add_tick_callback(move |_, clock| weak.upgrade().map_or(glib::ControlFlow::Break, |p| {
@@ -360,7 +354,7 @@ impl EditPage {
                 let l = &song.lines[self.line.get()];
                 match self.word.get() {
                     Some(i) if kind == Kind::Word => ((l.highlights[i].0 - 0.15).max(0.), l.word_end(i)),
-                    _ => ((l.begin() - 0.3).max(0.), l.end),
+                    _ => ((l.span().0 - 0.3).max(0.), l.span().1),
                 }
             };
             self.kind.set(kind);
@@ -412,7 +406,7 @@ impl EditPage {
         let (t, end) = {
             let song = self.song.borrow();
             let l = &song.lines[n];
-            i.map_or((l.begin(), l.end), |i| (l.highlights[i].0, l.highlights[i].0))
+            i.map_or(l.span(), |i| (l.highlights[i].0, l.highlights[i].0))
         };
         if go && (!self.player.playing() || i.is_none()) {
             self.player.seek(t);
@@ -528,21 +522,21 @@ impl EditPage {
         if !new && self.empty() {
             return;
         }
-        let (n, start, end, text) = {
+        let (n, start, end, until, text) = {
             let song = self.song.borrow();
             if new {
                 let (n, start, end) = song.gap(self.player.at());
-                (n, start, end, String::new())
+                (n, start, end, song.aside_room(n, new), String::new())
             } else {
                 let n = self.line.get();
                 let (start, end) = song.room(n);
-                (n, start, end, song.lines[n].text.clone())
+                (n, start, end, song.aside_room(n, new), song.lines[n].text.clone())
             }
         };
         if end - start < 0.3 {
             return self.say("There is no room for a line here.", true);
         }
-        self.editing.replace(Some(Editing { n, start, end, new, word: None }));
+        self.editing.replace(Some(Editing { n, start, end, until, new, word: None }));
         self.w.entry.set_text(&text);
         let what = if new { format!("New line, sung between {} and {}.", clock(start, 2), clock(end, 2)) } else { "Empty deletes the line.".into() };
         self.w.hint.set_label(&format!("{what} Enter times the words, Esc cancels."));
@@ -575,7 +569,7 @@ impl EditPage {
             self.player.pause();
         }
         self.found.replace(found);
-        self.editing.replace(Some(Editing { n, start: 0., end: 0., new: false, word: Some(i) }));
+        self.editing.replace(Some(Editing { n, start: 0., end: 0., until: 0., new: false, word: Some(i) }));
         self.w.hint.set_label("Type how it is sung, in kana or Latin letters. Tab takes the first one, Enter saves, Ctrl Enter saves it for this word in the whole song. Empty goes back to the usual reading.");
         self.show_choices();
         self.update();
@@ -600,8 +594,7 @@ impl EditPage {
         }
         for kana in self.matching() {
             let b = button(&kana, &text::latin(&kana));
-            let p = Rc::downgrade(self);
-            b.connect_clicked(move |_| if let Some(p) = p.upgrade() { p.save_reading(&kana, false) });
+            b.connect_clicked(on!(self, p, |_| p.save_reading(&kana, false)));
             self.w.choices.append(&b);
         }
     }
@@ -634,7 +627,7 @@ impl EditPage {
         if self.editing.borrow().as_ref().is_some_and(|e| e.word.is_some()) {
             return self.submit_reading(false);
         }
-        let Some((n, start, end, new)) = self.editing.borrow().as_ref().map(|e| (e.n, e.start, e.end, e.new)) else { return };
+        let Some((n, start, end, until, new)) = self.editing.borrow().as_ref().map(|e| (e.n, e.start, e.end, e.until, e.new)) else { return };
         let text = self.w.entry.text().trim().replace(['<', '>'], "");
         if self.busy.get() {
             return;
@@ -647,7 +640,7 @@ impl EditPage {
             if text.is_empty() {
                 return Ok(None);
             }
-            let line = draft::retime(&path, &folder, &lang, &text, start, end)?.ok_or_else(|| anyhow!("There is nothing to sing in that text."))?;
+            let line = draft::retime(&path, &folder, &lang, &text, start, end, until)?.ok_or_else(|| anyhow!("There is nothing to sing in that text."))?;
             Ok(Some(Line::from(&line)))
         };
         self.work("timing the words", job, move |p, line| {
@@ -816,7 +809,7 @@ impl EditPage {
             let h = &l.highlights[i];
             w.about.set_markup(&format!("<span color='{TEXT}'>{}</span>  {}  {:.2} s{}", escape(text::plain(&h.1).trim()), clock(h.0, 2), l.word_end(i) - h.0, if h.2 { format!("  <span color='{UNSURE}'>doubtful</span>") } else { String::new() }));
             w.split.set_sensitive(song.cut(n, i).is_some());
-            w.join.set_sensitive(i + 1 < l.highlights.len());
+            w.join.set_sensitive(l.joins(i));
             w.read.set_visible(song.language == "ja" && text::has_kanji(&h.1));
         }
         if let Some(r) = w.list.row_at_index(n as i32) && w.list.selected_row().as_ref() != Some(&r) {
@@ -889,7 +882,8 @@ impl EditPage {
             let _ = b.fill();
             for l in &song.lines {
                 paint(&b, tint(l));
-                bar(&b, l.begin() * k, 37., ((l.end - l.begin()) * k - 1.5).max(2.), 5.);
+                let (first, end) = l.span();
+                bar(&b, first * k, 37., ((end - first) * k - 1.5).max(2.), 5.);
             }
             *base = Some((w, image));
         }
@@ -942,15 +936,19 @@ impl EditPage {
         wave(0., wide, DIM);
 
         for (n, (l, look)) in song.lines.iter().zip(&*looks).enumerate() {
-            if l.end < left - 0.1 || l.begin() > until {
+            let (first, last) = l.span();
+            if last < left - 0.1 || first > until {
                 continue;
             }
-            let (a, z) = (x_of(l.begin()), x_of(l.end));
-            paint(g, tint(l));
-            bar(g, a, BAR, z - a, 3.);
-            bar(g, a, BAR, 2., 8.);
-            bar(g, z - 2., BAR, 2., 8.);
-            self.write(g, &(n + 1).to_string(), a + 1., BAR - 4., tint(l), 8);
+            for aside in [false, true] {
+                let Some((first, _)) = l.range(aside) else { continue };
+                let (a, z, y) = (x_of(first), x_of(l.layer_end(aside)), if aside { self.aside } else { BAR });
+                paint(g, if aside { BACKING } else { tint(l) });
+                bar(g, a, y, z - a, 3.);
+                bar(g, a, y, 2., 8.);
+                bar(g, z - 2., y, 2., 8.);
+                self.write(g, &(n + 1).to_string(), a + 1., y - 4., tint(l), 8);
+            }
             let mut busy = [f64::NEG_INFINITY; 4];
             for (i, h) in l.highlights.iter().enumerate() {
                 let end = l.word_end(i);
@@ -961,6 +959,24 @@ impl EditPage {
                 }
                 let (on, chosen, own) = (h.0 <= t && t < end, n == self.line.get() && Some(i) == self.word.get(), ink(l, i, &look.aside));
                 let color = if on { NOW } else { own };
+                if look.aside[i] {
+                    let base = self.aside + 22.;
+                    if chosen {
+                        paint(g, RAISED);
+                        bar(g, x, base - 14., room, 20.);
+                    }
+                    paint(g, if h.2 || on || chosen { color } else { DIM });
+                    bar(g, x, self.aside + 8., if chosen { 2. } else { 1. }, 20.);
+                    let _ = g.save();
+                    g.rectangle(x, self.aside, if l.joins(i) { room } else { wide }, 60.);
+                    g.clip();
+                    self.write(g, text::plain(&h.1).trim_end(), x + 5., base, color, 11);
+                    if let Some(sound) = look.reading.as_ref().map(|r| &r[i]) {
+                        self.write(g, sound, x + 5., base + 15., if on || chosen { color } else { QUIET }, 9);
+                    }
+                    let _ = g.restore();
+                    continue;
+                }
                 if chosen {
                     paint(g, RAISED);
                     bar(g, x, WORDS - 18., room, 26.);
@@ -992,7 +1008,7 @@ impl EditPage {
                 let rest = x + room - 5. - at;
                 if r == 0 && rest > 5. {
                     paint(g, color);
-                    if core.len() == shown.len() && i + 1 < l.highlights.len() {
+                    if core.len() == shown.len() && l.joins(i) {
                         bar(g, at + rest / 2. - 3., WORDS - 5., 6., 1.5);
                     } else if rest > 24. {
                         bar(g, at, WORDS, rest, 1.);
@@ -1001,7 +1017,7 @@ impl EditPage {
             }
         }
         for m in song.missing.iter().filter(|m| m.end > left && m.start < until) {
-            self.write(g, &format!("no words here, heard: {}", m.text), x_of(m.start).max(4.), self.height - 6., WRONG, 9);
+            self.write(g, &format!("no words here, heard: {}", m.text), x_of(m.start).max(4.), self.aside - 14., WRONG, 9);
         }
         if let Some((a, b)) = self.player.span().filter(|_| matches!(self.kind.get(), Kind::Word | Kind::Line)) {
             paint(g, NOW);
@@ -1016,25 +1032,28 @@ impl EditPage {
         if y < 20. {
             return None;
         }
-        let song = self.song.borrow();
+        let (song, looks) = (self.song.borrow(), self.looks.borrow());
+        let aside = y > self.aside - 12.;
         for (n, l) in song.lines.iter().enumerate() {
-            let following = song.lines.get(n + 1).map_or(1e9, Line::begin);
-            if t < l.begin() - near || t > (l.end + near).min(l.end.max(following - near)) {
+            let (Some((first, last)), end) = (l.range(aside), l.layer_end(aside)) else { continue };
+            let following = song.lines[n + 1..].iter().find_map(|l| l.range(aside)).map_or(1e9, |r| r.0);
+            if t < first - near || t > (end + near).min(end.max(following - near)) {
                 continue;
             }
-            if (t - l.end).abs() < near && t > l.last() + near {
-                return Some(Hit::End(n));
+            if (t - end).abs() < near && t > last + near {
+                return Some(Hit::End(n, aside));
             }
             if y < 48. {
                 return Some(Hit::Line(n));
             }
             let off = |i: usize| (l.highlights[i].0 - t).abs();
-            let i = (0..l.highlights.len()).reduce(|a, b| if off(b) < off(a) { b } else { a })?;
+            let own = || (0..l.highlights.len()).filter(|&i| looks[n].aside[i] == aside);
+            let i = own().reduce(|a, b| if off(b) < off(a) { b } else { a })?;
             if off(i) < near {
                 return Some(Hit::Word(n, i));
             }
             if y > WORDS - 24. {
-                return Some(Hit::Word(n, l.highlights.iter().filter(|h| h.0 <= t).count().saturating_sub(1)));
+                return own().rfind(|&i| l.highlights[i].0 <= t).or_else(|| own().next()).map(|i| Hit::Word(n, i));
             }
         }
         None
@@ -1045,7 +1064,7 @@ impl EditPage {
         match hit {
             None => self.w.score.set_cursor_from_name(Some("grabbing")),
             Some(Hit::Word(n, i)) => self.pick(n, Some(i), true),
-            Some(Hit::Line(n) | Hit::End(n)) => self.pick(n, None, false),
+            Some(Hit::Line(n) | Hit::End(n, _)) => self.pick(n, None, false),
         }
         self.drag.replace(Some(Drag { hit, x, left: self.left.get(), before: self.song.borrow().lines.clone(), moved: false }));
     }
@@ -1063,14 +1082,11 @@ impl EditPage {
                     self.left.set((d.left - by).min(song.duration - 1.).max(0.));
                 }
                 Some(hit) => {
-                    let (Hit::Word(n, _) | Hit::Line(n) | Hit::End(n)) = hit;
-                    for k in n.saturating_sub(1)..=n {
-                        song.lines[k] = d.before[k].clone();
-                    }
+                    song.lines.clone_from(&d.before);
                     match hit {
                         Hit::Word(n, i) => { let t = song.lines[n].highlights[i].0 + by; song.move_word(n, i, t) }
                         Hit::Line(n) => song.move_line(n, by),
-                        Hit::End(n) => { let t = song.lines[n].end + by; song.move_end(n, t) }
+                        Hit::End(n, aside) => { let t = song.lines[n].layer_end(aside) + by; song.move_end(n, aside, t) }
                     }
                     self.staged.set(None);
                 }

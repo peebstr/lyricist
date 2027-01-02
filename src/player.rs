@@ -1,10 +1,10 @@
-use std::{cell::{Cell, RefCell}, path::Path, process::Command, rc::Rc, time::Instant};
+use std::{cell::{Cell, RefCell}, path::Path, rc::Rc, time::Instant};
 
 use anyhow::{Context, Result};
 use gst::{ClockTime, SeekFlags, SeekType, State, glib, prelude::*};
 use gtk::gio;
 
-use crate::audio::run;
+use crate::audio::{ffmpeg, run};
 
 // The position read back is only as good as this buffer is short.
 const SINK: &str = "pulsesink buffer-time=60000 latency-time=10000";
@@ -34,7 +34,7 @@ pub const PEAK_RATE: f64 = RATE as f64 / HOP as f64;
 
 impl Sound {
     pub fn load(vocals: &Path, mix: &Path) -> Result<Self> {
-        let read = |p: &Path| run(Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-i"]).arg(p).args(["-ar", "44100", "-ac", "2", "-f", "s16le", "-"]));
+        let read = |p: &Path| run(ffmpeg().arg("-i").arg(p).args(["-ar", "44100", "-ac", "2", "-f", "s16le", "-"]));
         let (voice, song) = (read(vocals)?, read(mix)?);
         let frames = voice.len().min(song.len()) / 4;
         // WAV, because FLAC without a seek table cannot be entered at an exact sample.
@@ -47,11 +47,11 @@ impl Sound {
         wav.extend((RATE as u32 * 8).to_le_bytes());
         wav.extend(b"\x08\0\x10\0data");
         wav.extend(size.to_le_bytes());
-        for (a, b) in voice.chunks_exact(4).zip(song.chunks_exact(4)) {
+        for (a, b) in voice.as_chunks::<4>().0.iter().zip(song.as_chunks::<4>().0) {
             wav.extend(a);
             wav.extend(b);
         }
-        let mut peaks: Vec<f32> = voice[..frames * 4].chunks(HOP * 4).map(|c| c.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).max().unwrap_or(0) as f32).collect();
+        let mut peaks: Vec<f32> = voice[..frames * 4].chunks(HOP * 4).map(|c| c.as_chunks().0.iter().map(|s| i16::from_le_bytes(*s).unsigned_abs()).max().unwrap_or(0) as f32).collect();
         let top = peaks.iter().fold(1f32, |a, b| a.max(*b));
         peaks.iter_mut().for_each(|p| *p /= top);
         Ok(Self { wav, peaks, duration: frames as f64 / RATE as f64 })
@@ -234,6 +234,7 @@ impl Drop for Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::samples;
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -241,7 +242,7 @@ mod tests {
         let frames = RATE;
         let dir = tempfile::tempdir().unwrap();
         for (name, level) in [("voice", 0.25), ("song", 0.5)] {
-            run(Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", &format!("aevalsrc={level}|{level}:s=44100:d=1"), "-c:a", "pcm_s16le"]).arg(dir.path().join(format!("{name}.wav")))).unwrap();
+            run(ffmpeg().args(["-f", "lavfi", "-i", &format!("aevalsrc={level}|{level}:s=44100:d=1"), "-c:a", "pcm_s16le"]).arg(dir.path().join(format!("{name}.wav")))).unwrap();
         }
         let mut sound = Sound::load(&dir.path().join("voice.wav"), &dir.path().join("song.wav")).unwrap();
         assert!((sound.duration - 1.).abs() < 0.001 && sound.peaks[5] == 1.);
@@ -251,7 +252,7 @@ mod tests {
         let keep = heard.clone();
         player.0.pipe.by_name("out").unwrap().static_pad("src").unwrap().add_probe(gst::PadProbeType::BUFFER, move |_, info| {
             if let Some(b) = info.buffer() {
-                keep.lock().unwrap().extend(b.map_readable().unwrap().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())));
+                keep.lock().unwrap().extend(samples(&b.map_readable().unwrap()));
             }
             gst::PadProbeReturn::Ok
         });

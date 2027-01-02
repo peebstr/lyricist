@@ -24,7 +24,9 @@ struct File {
 
 pub const SECOND_WRITER: &str = "Qwen3-ASR 1.7B";
 
-pub const ITEMS: [Item; 5] = [
+pub const SPLITTER: &str = "BS-RoFormer Karaoke";
+
+pub const ITEMS: [Item; 6] = [
     Item {
         name: "Mel-Band RoFormer", what: "Separates the voice from the music", license: "MIT", needed: true, disk: 523_000_000,
         files: &[
@@ -43,6 +45,10 @@ pub const ITEMS: [Item; 5] = [
     Item {
         name: "UniDic", what: "Japanese dictionary: words and how they are read", license: "BSD", needed: true, disk: 262_000_000,
         files: &[File { url: "https://files.pythonhosted.org/packages/55/2b/8cf7514cb57d028abcef625afa847d60ff1ffbf0049c36b78faa7c35046f/unidic-lite-1.0.8.tar.gz", size: 47_356_746, sha256: "db9d4572d9fdd4d00a97949d4b0741ec480ee05a7e7e2e32f547500dae27b245", path: "models/unidic", inside: Some(("unidic-lite-1.0.8/unidic_lite/dicdir", 3)) }],
+    },
+    Item {
+        name: SPLITTER, what: "Splits lead and backing vocals, so words in brackets can overlap the lead", license: "GPL-3.0", needed: false, disk: 102_430_304,
+        files: &[File { url: "https://github.com/peebstr/lyricist/releases/download/models/karaoke-fp16.gguf", size: 102_430_304, sha256: "31b3c33e570ba5a2d0692202914f873d78cb0aec9252012df2b82a1bd3c14c11", path: "models/separation/karaoke-fp16.gguf", inside: None }],
     },
     Item {
         name: SECOND_WRITER, what: "Writes down the words a second time. Fewer mistakes in songs without lyrics", license: "Apache 2.0", needed: false, disk: 2_520_744_608,
@@ -199,14 +205,14 @@ pub fn missing() -> Vec<&'static Item> {
     ITEMS.iter().filter(|i| i.needed && !i.here()).collect()
 }
 
-pub fn has_second_writer() -> bool {
-    ITEMS.iter().any(|i| i.name == SECOND_WRITER && i.here())
+pub fn has(name: &str) -> bool {
+    ITEMS.iter().any(|i| i.name == name && i.here())
 }
 
 pub fn check() -> Result<()> {
     let models: Vec<_> = missing().iter().map(|i| i.name).collect();
     ensure!(models.is_empty(), "Missing models: {}. Get them on the Models page of the app.", models.join(", "));
-    let programs: Vec<_> = absent_programs().iter().filter(|p| p.0 != "llama-server" || has_second_writer()).map(|p| p.1).collect();
+    let programs: Vec<_> = absent_programs().iter().filter(|p| p.0 != "llama-server" || has(SECOND_WRITER)).map(|p| p.1).collect();
     ensure!(programs.is_empty(), "Missing programs. Install: {}", programs.join(" "));
     Ok(())
 }

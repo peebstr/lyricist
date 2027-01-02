@@ -21,6 +21,8 @@ use std::{fs, path::PathBuf, process::ExitCode, time::Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 
+use look::clock;
+
 const HELP: &str = "Makes timed lyrics for songs, and lets you correct them by eye and ear.
 
 lyricist                      open the window
@@ -33,10 +35,6 @@ lyricist SONG [options]       make timed lyrics without a window
   --offline       do not ask LRCLIB
   --lrc           save an .lrc file next to the song
   --tag           write the lyrics into the song, after making a .bak copy";
-
-fn clock(t: f64) -> String {
-    format!("{}:{:02}", t as u64 / 60, t as u64 % 60)
-}
 
 fn make(args: Vec<String>) -> Result<()> {
     let (mut song, mut options, mut beside, mut tag) = (None, draft::Options::default(), false, false);
@@ -57,7 +55,7 @@ fn make(args: Vec<String>) -> Result<()> {
     let song = song.context(HELP)?;
     ensure!(song.is_file(), "No such file: {}", song.display());
     if beside || tag {
-        let edits = audio::data().join("projects").join(audio::hash(&song)?).join("edits.json");
+        let edits = audio::folder(&song)?.join("edits.json");
         ensure!(!edits.exists(), "This song has edits. Save them from: lyricist edit SONG. To drop them, delete {}", edits.display());
     }
     let began = Instant::now();
@@ -68,13 +66,13 @@ fn make(args: Vec<String>) -> Result<()> {
     println!("\n{} lines ({}), {}: {} green, {} yellow, {} red. Took {:.0} s.", lines.len(), project.language, project.source, count("green"), count("yellow"), count("red"), began.elapsed().as_secs_f64());
     project.notes.iter().for_each(|n| println!("{n}"));
     for l in lines.iter().filter(|l| !l.reasons.is_empty()) {
-        println!("  {:>5}  {:7}{}", clock(l.begin()), l.level, l.text.chars().take(60).collect::<String>());
+        println!("  {:>5}  {:7}{}", clock(l.begin(), 0), l.level, l.text.chars().take(60).collect::<String>());
         l.reasons.iter().for_each(|r| println!("{:16}{r}", ""));
     }
     for m in &project.missing {
-        println!("  {:>5}  missing words are sung here until {}: {}", clock(m.start), clock(m.end), m.text.chars().take(80).collect::<String>());
+        println!("  {:>5}  missing words are sung here until {}: {}", clock(m.start, 0), clock(m.end, 0), m.text.chars().take(80).collect::<String>());
     }
-    let text = draft::lrc(project.lines.iter().map(|l| (l.highlights.iter().map(|h| (h.0, h.1.as_str())).collect(), l.end)));
+    let text = editor::written(&lines);
     if beside {
         println!("{}", editor::write_beside(&song, &folder, &text)?);
     }

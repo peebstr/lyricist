@@ -3,6 +3,8 @@ use std::{cell::RefCell, fs, os::unix::process::CommandExt, path::{Path, PathBuf
 use anyhow::{Context, Result, bail, ensure};
 use lofty::{config::{ParseOptions, WriteOptions}, file::{AudioFile, TaggedFileExt}, flac::FlacFile, id3::v2::{Frame, FrameId, Id3v2Tag, Id3v2Version, UnsynchronizedTextFrame}, mp4::{Atom, AtomData, AtomIdent, Ilst, Mp4File}, mpeg::MpegFile, ogg::{OggPictureStorage, OpusFile, VorbisFile, tag::VorbisComments}, picture::Picture, tag::{Accessor, ItemKey}, TextEncoding};
 
+use crate::models::{self, SPLITTER};
+
 pub const RATE: usize = 16000;
 
 pub fn data() -> &'static Path {
@@ -78,14 +80,14 @@ pub fn run(command: &mut Command) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-fn ffmpeg() -> Command {
+pub fn ffmpeg() -> Command {
     let mut c = Command::new("ffmpeg");
     c.args(["-v", "error", "-nostdin", "-y"]);
     c
 }
 
-fn samples(raw: &[u8]) -> Vec<f32> {
-    raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+pub fn samples(raw: &[u8]) -> Vec<f32> {
+    raw.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
 }
 
 // ffmpeg would mix in 16 bits without aformat, and that alone changed what the speech models heard.
@@ -96,28 +98,32 @@ pub fn load(path: &Path) -> Result<Vec<f32>> {
 pub fn load_sides(path: &Path, start: f64, length: f64) -> Result<[Vec<f32>; 3]> {
     let both = samples(&run(ffmpeg().args(["-ss", &start.to_string(), "-t", &length.to_string(), "-i"]).arg(path).args(["-af", "aformat=fltp,aresample=16000:resampler=soxr", "-ac", "2", "-f", "f32le", "-"]))?);
     let side = |i: usize| both.iter().skip(i).step_by(2).copied().collect();
-    Ok([side(0), side(1), both.chunks_exact(2).map(|x| (x[0] + x[1]) / 2.).collect()])
+    Ok([side(0), side(1), both.as_chunks().0.iter().map(|[l, r]| (l + r) / 2.).collect()])
 }
 
-pub fn hash(path: &Path) -> Result<String> {
+fn hash(path: &Path) -> Result<String> {
     let out = String::from_utf8(run(ffmpeg().arg("-i").arg(path).args(["-map", "0:a:0", "-f", "md5", "-"]))?)?;
     Ok(out.trim().split('=').nth(1).context("ffmpeg gave no hash")?.to_string())
 }
 
-pub fn decode(song: &Path, target: &Path) -> Result<()> {
+pub fn folder(song: &Path) -> Result<PathBuf> {
+    Ok(data().join("projects").join(hash(song)?))
+}
+
+fn decode(song: &Path, target: &Path) -> Result<()> {
     let part = target.with_extension("part.flac");
     run(ffmpeg().arg("-i").arg(song).args(["-map", "0:a:0", "-map_metadata", "-1", "-ar", "44100", "-ac", "2", "-sample_fmt", "s16"]).arg(&part))?;
     Ok(fs::rename(part, target)?)
 }
 
-pub fn separate(mix: &Path, target: &Path) -> Result<()> {
+fn separate(mix: &Path, model: &str, target: &Path) -> Result<()> {
     // The separator is a small third-party binary, so it gets no network and sees only its own files and the song.
     const SANDBOX: &str = "--unshare-all --die-with-parent --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind /etc/ld.so.cache /etc/ld.so.cache --proc /proc --dev /dev --dev-bind /dev/dri /dev/dri --ro-bind /sys /sys --tmpfs /tmp --setenv LD_LIBRARY_PATH /app";
     let tmp = tempfile::tempdir()?;
     run(ffmpeg().arg("-i").arg(mix).args(["-c:a", "pcm_f32le"]).arg(tmp.path().join("in.wav")))?;
     let out = finish(Command::new("bwrap").args(SANDBOX.split(' '))
         .arg("--ro-bind").arg(data().join("tools/bsroformer")).arg("/app")
-        .arg("--ro-bind").arg(data().join("models/separation/kim-fp16.gguf")).arg("/model.gguf")
+        .arg("--ro-bind").arg(data().join("models/separation").join(model)).arg("/model.gguf")
         .arg("--bind").arg(tmp.path()).arg("/work")
         .args(["/app/bs_roformer-cli", "/model.gguf", "/work/in.wav", "/work/out.wav", "--overlap", "2"]))?;
     let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
@@ -137,9 +143,21 @@ pub fn prepare(song: &Path, folder: &Path, say: &dyn Fn(&str)) -> Result<(PathBu
     fs::File::open(&mix)?.set_modified(SystemTime::now())?;
     if !vocals.exists() {
         say("Isolating the voice");
-        separate(&mix, &vocals)?;
+        separate(&mix, "kim-fp16.gguf", &vocals)?;
     }
     Ok((mix, vocals))
+}
+
+pub fn lead_voice(folder: &Path, say: &dyn Fn(&str)) -> Result<Option<Vec<f32>>> {
+    let lead = folder.join("lead.flac");
+    if !lead.exists() {
+        if !models::has(SPLITTER) {
+            return Ok(None);
+        }
+        say("Splitting the lead and backing vocals");
+        separate(&folder.join("mix.flac"), "karaoke-fp16.gguf", &lead)?;
+    }
+    load(&lead).map(Some)
 }
 
 const KEPT: usize = 2;
@@ -163,7 +181,7 @@ fn clear_old(projects: &Path) {
     let mut songs: Vec<_> = fs::read_dir(projects).into_iter().flatten().flatten().map(|f| f.path()).collect();
     songs.sort_by_cached_key(|f| std::cmp::Reverse(f.join("mix.flac").metadata().and_then(|m| m.modified()).ok()));
     for folder in songs.iter().skip(KEPT) {
-        for name in ["mix.flac", "vocals.flac", "heard.json", "heard.f32", "mix.part.flac", "vocals.part.flac"] {
+        for name in ["mix.flac", "vocals.flac", "heard.json", "heard.f32", "lead.flac", "mix.part.flac", "vocals.part.flac", "lead.part.flac"] {
             let _ = fs::remove_file(folder.join(name));
         }
         // Only works on an empty folder, which is one without lyrics.

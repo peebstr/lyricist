@@ -66,16 +66,12 @@ impl ModelsPage {
         note.set_label("Models run on this computer. Your songs are never uploaded.");
         margins(&note, 12, 12, 6, 6);
         let body = column(0, &[&note, &list, &programs]);
-        let scroll = gtk::ScrolledWindow::builder().child(&body).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+        let scroll = scroller(&body);
         let page = Rc::new(Self { root: column(0, &[&top, &scroll]), rows, status, all, programs, queue: RefCell::default(), running: RefCell::default(), failed: RefCell::default(), sure: Cell::new(None) });
         for (i, r) in page.rows.iter().enumerate() {
-            let p = Rc::downgrade(&page);
-            r.act.connect_clicked(move |_| if let Some(p) = p.upgrade() { p.act(i) });
+            r.act.connect_clicked(on!(&page, p, |_| p.act(i)));
         }
-        let p = Rc::downgrade(&page);
-        page.all.connect_clicked(move |_| if let Some(p) = p.upgrade() {
-            (0..ITEMS.len()).filter(|&i| !ITEMS[i].here()).for_each(|i| p.want(i));
-        });
+        page.all.connect_clicked(on!(&page, p, |_| (0..ITEMS.len()).filter(|&i| !ITEMS[i].here()).for_each(|i| p.want(i))));
         page.show("");
         page
     }

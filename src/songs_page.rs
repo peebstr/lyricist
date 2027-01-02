@@ -78,7 +78,7 @@ impl SongsPage {
         let selection = gtk::MultiSelection::new(Some(store.clone()));
         let factory = gtk::SignalListItemFactory::new();
         let list = gtk::ListView::new(Some(selection.clone()), Some(factory.clone()));
-        let scroll = gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+        let scroll = scroller(&list);
 
         let count = line(&["quiet"]);
         count.set_hexpand(true);
@@ -125,28 +125,22 @@ impl SongsPage {
                 }
             }
         });
-        macro_rules! on {
-            ($p:ident, |$($a:pat_param),*| $body:expr) => {{
-                let weak = Rc::downgrade(&page);
-                move |$($a),*| if let Some($p) = weak.upgrade() { $body }
-            }};
-        }
-        page.search.connect_search_changed(on!(p, |_| p.refill()));
-        page.search.connect_activate(on!(p, |_| p.enter_list()));
-        page.list.connect_activate(on!(p, |_, at| p.open(index(p.store.item(at)))));
-        page.selection.connect_selection_changed(on!(p, |_, _, _| p.describe()));
+        page.search.connect_search_changed(on!(&page, p, |_| p.refill()));
+        page.search.connect_activate(on!(&page, p, |_| p.enter_list()));
+        page.list.connect_activate(on!(&page, p, |_, at| p.open(index(p.store.item(at)))));
+        page.selection.connect_selection_changed(on!(&page, p, |_, _, _| p.describe()));
         for (show, b) in &page.filters {
             let show = *show;
-            b.connect_clicked(on!(p, |_| { p.show.set(show); p.refill() }));
+            b.connect_clicked(on!(&page, p, |_| { p.show.set(show); p.refill() }));
         }
-        page.ignore.connect_clicked(on!(p, |b| { p.from_audio.set(!p.from_audio.get()); lit(b, "on", p.from_audio.get()) }));
-        page.make.connect_clicked(on!(p, |_| p.make(p.selected())));
-        page.words.connect_clicked(on!(p, |_| p.own_words()));
-        page.stop.connect_clicked(on!(p, |_| (p.ask)(Ask::Stop)));
-        keys.connect_clicked(on!(p, |_| (p.ask)(Ask::Keys)));
-        open.connect_clicked(on!(p, |_| p.open(p.selected().first().copied())));
-        folder.connect_clicked(on!(p, |b| p.choose_folder(b)));
-        models.connect_clicked(on!(p, |_| (p.ask)(Ask::Models)));
+        page.ignore.connect_clicked(on!(&page, p, |b| { p.from_audio.set(!p.from_audio.get()); lit(b, "on", p.from_audio.get()) }));
+        page.make.connect_clicked(on!(&page, p, |_| p.make(p.selected())));
+        page.words.connect_clicked(on!(&page, p, |_| p.own_words()));
+        page.stop.connect_clicked(on!(&page, p, |_| (p.ask)(Ask::Stop)));
+        keys.connect_clicked(on!(&page, p, |_| (p.ask)(Ask::Keys)));
+        open.connect_clicked(on!(&page, p, |_| p.open(p.selected().first().copied())));
+        folder.connect_clicked(on!(&page, p, |b| p.choose_folder(b)));
+        models.connect_clicked(on!(&page, p, |_| (p.ask)(Ask::Models)));
         quit.connect_clicked(|b| if let Some(w) = b.root().and_downcast::<gtk::Window>() { w.close() });
         page.refill();
         page

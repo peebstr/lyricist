@@ -11,6 +11,14 @@ pub const CHECKED: &str = "#87d787";
 pub const BACKING: &str = "#c9a0ff";
 pub const FONT: &str = "JetBrains Mono, JetBrainsMono Nerd Font, Noto Sans Mono CJK JP, monospace";
 
+macro_rules! on {
+    ($page:expr, $p:ident, |$($a:pat_param),*| $body:expr) => {{
+        let weak = std::rc::Rc::downgrade($page);
+        move |$($a),*| if let Some($p) = weak.upgrade() { $body }
+    }};
+}
+pub(crate) use on;
+
 pub fn css() -> String {
     format!("
 window, list, listview, scrolledwindow {{ background: #000; color: {TEXT}; }}
@@ -57,6 +65,10 @@ pub fn column(spacing: i32, children: &[&dyn AsRef<gtk::Widget>]) -> gtk::Box {
     let b = row(spacing, children);
     b.set_orientation(Orientation::Vertical);
     b
+}
+
+pub fn scroller(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+    gtk::ScrolledWindow::builder().child(child).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build()
 }
 
 pub fn margins(w: &impl IsA<gtk::Widget>, start: i32, end: i32, top: i32, bottom: i32) {

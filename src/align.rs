@@ -3,7 +3,7 @@ use std::sync::{LazyLock, Mutex};
 use anyhow::{Result, anyhow};
 use ort::{environment::Environment, ep, session::Session, value::Tensor};
 
-use crate::audio::{RATE, data, going};
+use crate::audio::{RATE, data, going, samples};
 
 pub const FRAME: f64 = 320. / RATE as f64;
 // The last one stands for any other sound and is always 0.
@@ -20,7 +20,7 @@ impl Emission {
         self.0.len() / SIZE
     }
     pub fn from_bytes(raw: &[u8]) -> Self {
-        Self(raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+        Self(samples(raw))
     }
     pub fn bytes(&self) -> impl Iterator<Item = u8> {
         self.0.iter().flat_map(|x| x.to_le_bytes())
@@ -41,16 +41,12 @@ static ENVIRONMENT: LazyLock<Result<Environment, String>> = LazyLock::new(|| ort
 fn open() -> Result<Session> {
     let environment = ENVIRONMENT.as_ref().map_err(|e| anyhow!("The timing model could not be started: {e}"))?;
     let file = data().join("models/mms-aligner.onnx");
-    let gpu = || -> ort::Result<Session> { Ok(Session::builder(environment)?.with_execution_providers([ep::WebGPU::default().build().error_on_failure()])?.commit_from_file(&file)?) };
-    let cpu = || -> ort::Result<Session> { Ok(Session::builder(environment)?.with_intra_threads(std::thread::available_parallelism().map_or(4, |n| n.get() * 2 / 3))?.commit_from_file(&file)?) };
-    let session = match gpu() {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("The graphics card cannot run the timing model, so the processor will, about ten times slower: {e}");
-            cpu()?
-        }
-    };
-    Ok(session)
+    let gpu = || -> ort::Result<Session> { Session::builder(environment)?.with_execution_providers([ep::WebGPU::default().build().error_on_failure()])?.commit_from_file(&file) };
+    let cpu = || -> ort::Result<Session> { Session::builder(environment)?.with_intra_threads(std::thread::available_parallelism().map_or(4, |n| n.get() * 2 / 3))?.commit_from_file(&file) };
+    Ok(gpu().or_else(|e| {
+        eprintln!("The graphics card cannot run the timing model, so the processor will, about ten times slower: {e}");
+        cpu()
+    })?)
 }
 
 pub fn unload() {
@@ -90,7 +86,7 @@ pub fn emission(audio: &[f32]) -> Result<Emission> {
         chunk.resize(chunk.len().max(RATE), 0.);
         level(&mut chunk);
         let result = session.run(ort::inputs![Tensor::from_array(([1, chunk.len()], chunk))?])?;
-        let all: Vec<f32> = result[0].try_extract_tensor::<f32>()?.1.chunks_exact(OUTPUTS).flat_map(chances).collect();
+        let all: Vec<f32> = result[0].try_extract_tensor::<f32>()?.1.as_chunks::<OUTPUTS>().0.iter().flat_map(|row| chances(row)).collect();
         let rest = &all[(left / 320 * SIZE).min(all.len())..];
         let keep = if start + size < audio.len() { (size / 320 * SIZE).min(rest.len()) } else { rest.len() };
         out.extend_from_slice(&rest[..keep]);
@@ -101,7 +97,7 @@ pub fn emission(audio: &[f32]) -> Result<Emission> {
 // Same steps and tie rules as torchaudio's forced_align.
 fn path(em: &[f32], ids: &[usize]) -> Vec<Option<usize>> {
     let (frames, states) = (em.len() / SIZE, 2 * ids.len() + 1);
-    let at = |t: usize, i: usize| em[t * SIZE + if i % 2 == 0 { 0 } else { ids[i / 2] }];
+    let at = |t: usize, i: usize| em[t * SIZE + if i.is_multiple_of(2) { 0 } else { ids[i / 2] }];
     let mut back = vec![0u8; frames * states];
     let mut before = vec![f32::NEG_INFINITY; states];
     let mut now = before.clone();
@@ -146,7 +142,7 @@ pub fn likeness(em: &Emission, start: f64, end: f64, letters: &str) -> Option<f6
 
 pub fn heard_letters(em: &Emission, start: f64, end: f64) -> String {
     let mut last = 0;
-    stretch(em, start, end).chunks_exact(SIZE).filter_map(|row| {
+    stretch(em, start, end).as_chunks::<SIZE>().0.iter().filter_map(|row| {
         let best = (0..STAR).reduce(|a, b| if row[b] > row[a] { b } else { a })?;
         let new = best != last && best != 0;
         last = best;
@@ -155,9 +151,8 @@ pub fn heard_letters(em: &Emission, start: f64, end: f64) -> String {
 }
 
 pub fn align<S: AsRef<str>>(em: &Emission, start: f64, end: f64, pieces: &[S]) -> Option<Vec<(f64, f64, f64)>> {
-    let first = ((start.max(0.) / FRAME) as usize).min(em.frames());
-    let last = ((end.max(0.) / FRAME) as usize).clamp(first, em.frames());
-    let em = &em.0[first * SIZE..last * SIZE];
+    let first = (start.max(0.) / FRAME) as usize;
+    let em = stretch(em, start, end);
     let (mut ids, mut own) = (vec![STAR], vec![None]);
     for (i, piece) in pieces.iter().enumerate() {
         for c in piece.as_ref().chars() {
@@ -171,12 +166,11 @@ pub fn align<S: AsRef<str>>(em: &Emission, start: f64, end: f64, pieces: &[S]) -
     if ids.len() == 2 || em.len() / SIZE < ids.len() + repeats {
         return None;
     }
-    // Per letter: first frame, last frame, summed probability, frames
     let mut spans = vec![(usize::MAX, 0, 0f64, 0); ids.len()];
     for (t, letter) in path(em, &ids).into_iter().enumerate() {
         if let Some(l) = letter {
-            let s = &mut spans[l];
-            *s = (s.0.min(t), t + 1, s.2 + em[t * SIZE + ids[l]].exp() as f64, s.3 + 1);
+            let (from, _, chance, frames) = spans[l];
+            spans[l] = (from.min(t), t + 1, chance + em[t * SIZE + ids[l]].exp() as f64, frames + 1);
         }
     }
     (0..pieces.len()).map(|i| {

@@ -42,7 +42,7 @@ pub fn keys_page(back: impl Fn() + 'static) -> gtk::Box {
     mouse.set_max_width_chars(80);
     let body = column(20, &[&grid, &mouse]);
     margins(&body, 12, 12, 8, 14);
-    let scroll = gtk::ScrolledWindow::builder().child(&body).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+    let scroll = scroller(&body);
     column(0, &[&top, &scroll])
 }
 
@@ -66,10 +66,9 @@ impl WordsPage {
         hint.set_label("Paste the lyrics here, one sung line per row. Line times are used if there are any.");
         margins(&hint, 12, 12, 0, 8);
         let text = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).css_classes(["paper"]).top_margin(10).bottom_margin(10).left_margin(12).right_margin(12).build();
-        let scroll = gtk::ScrolledWindow::builder().child(&text).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+        let scroll = scroller(&text);
         let page = Rc::new(Self { root: column(0, &[&top, &hint, &scroll]), title, text, song: RefCell::default(), done: Box::new(done) });
-        let p = Rc::downgrade(&page);
-        make.connect_clicked(move |_| if let Some(p) = p.upgrade() { p.finish() });
+        make.connect_clicked(on!(&page, p, |_| p.finish()));
         page
     }
 

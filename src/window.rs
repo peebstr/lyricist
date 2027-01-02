@@ -3,7 +3,7 @@ use std::{cell::{Cell, RefCell}, path::{Path, PathBuf}, rc::Rc};
 use anyhow::{Result, anyhow};
 use gtk::{gdk, gio, glib, prelude::*};
 
-use crate::{align, audio::{self, data}, draft::Options, edit_page::EditPage, editor::Song, jobs::{Jobs, News, was_stopped}, look, models, models_page::ModelsPage, player::Sound, side_pages::{WordsPage, keys_page}, songs_page::{Ask, Progress, SongsPage}};
+use crate::{align, audio, draft::Options, edit_page::EditPage, editor::Song, jobs::{Jobs, News, was_stopped}, look, models, models_page::ModelsPage, player::Sound, side_pages::{WordsPage, keys_page}, songs_page::{Ask, Progress, SongsPage}};
 
 const ID: &str = "local.lyricist";
 
@@ -74,11 +74,11 @@ impl Main {
             return false;
         }
         let name = key.to_lower().name().unwrap_or_default();
-        if name == "q" && state.contains(gdk::ModifierType::CONTROL_MASK) {
+        let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        if name == "q" && ctrl {
             self.window.close();
             return true;
         }
-        let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
         if self.on(&self.keys) || self.on(&self.models.root) || self.on(&self.words.root) {
             if name == "Escape" || name == "question" && self.on(&self.keys) {
                 self.leave();
@@ -234,8 +234,7 @@ impl Main {
         let main = self.clone();
         glib::spawn_future_local(async move {
             let path = song.clone();
-            let find = move || -> Result<PathBuf> { Ok(data().join("projects").join(audio::hash(&path)?)) };
-            match gio::spawn_blocking(find).await.unwrap_or_else(|_| Err(anyhow!("it crashed"))) {
+            match gio::spawn_blocking(move || audio::folder(&path)).await.unwrap_or_else(|_| Err(anyhow!("it crashed"))) {
                 Ok(folder) if folder.join("project.json").exists() => main.asked(Ask::Open(song, folder)),
                 Ok(_) => main.asked(Ask::Make(vec![song], Options::default())),
                 Err(e) => main.songs.say(&format!("Could not open it: {e:#}"), true),
@@ -246,14 +245,12 @@ impl Main {
 
 pub fn run(song: Option<&Path>) -> glib::ExitCode {
     let app = gtk::Application::builder().application_id(ID).flags(gio::ApplicationFlags::HANDLES_OPEN).build();
-    let main: Rc<RefCell<Option<Rc<Main>>>> = Rc::default();
-    let m = main.clone();
-    let shown = move |app: &gtk::Application| {
-        let main = m.borrow_mut().get_or_insert_with(|| Main::new(app)).clone();
+    let main: RefCell<Option<Rc<Main>>> = RefCell::default();
+    let show = Rc::new(move |app: &gtk::Application| {
+        let main = main.borrow_mut().get_or_insert_with(|| Main::new(app)).clone();
         main.window.present();
         main
-    };
-    let show = Rc::new(shown);
+    });
     let s = show.clone();
     app.connect_activate(move |app| { s(app); });
     app.connect_open(move |app, files, _| {

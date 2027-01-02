@@ -1,6 +1,6 @@
 [package]
 name = "lyricist"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 description = "Word by word lyrics for the songs on your computer"

@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/images/logo.svg" width="112" alt=""></p>
+<p align="center"><img src="local.lyricist.svg" width="112" alt=""></p>
 
 <h1 align="center">Lyricist</h1>
 
@@ -30,7 +30,7 @@ Press `?` in the app for all the keys.
 
 ## Write it into the song
 
-`Ctrl+S` puts the lyrics in the tag of a FLAC, Opus, OGG, MP3 or M4A file. For other formats it writes an `.lrc` file. The first time, the untouched song is kept beside it as `.bak`.
+`Ctrl+S` puts the lyrics in the tag of a FLAC, Opus, OGG, MP3 or M4A file. The first time, the untouched song is kept beside it as `.bak`. For other formats, `save .lrc` writes the lyrics to a file beside the song.
 
 The format is enhanced LRC, which has a time for each word:
 
@@ -38,15 +38,25 @@ The format is enhanced LRC, which has a time for each word:
 [00:05.12]<00:05.12>Amazing <00:06.80>grace<00:08.30>
 ```
 
+Backing vocals, the words in brackets, get a `[bg:...]` row with times of their own, so they can go on while the next line is sung:
+
+```
+[00:34.72]<00:34.72>Hold <00:35.10>me<00:35.60>
+[bg:<00:35.40>(hold <00:35.90>me)<00:36.70>]
+[00:36.10]<00:36.10>Don't <00:36.40>let <00:36.62>go<00:37.30>
+```
+
+Players that don't know `[bg:...]` leave those words out. A line that is all in brackets is written as a `[bg:...]` row too.
+
 A reading you chose is written after the word, as in `運命《さだめ》`. Kana in brackets straight after a kanji, as in `未来(あす)`, is taken as its reading too.
 
 [Peebify](https://github.com/peebstr/peebify), my music player for iPhone, lights up the words from it. Players that only know plain LRC may show the times inside the text.
 
 ## Models
 
-The models page opens by itself the first time and downloads what's missing. All of them together take 5.7 GB. Qwen, the largest, is optional: with it, songs without known lyrics get fewer wrong words.
+The models page opens by itself the first time and downloads what's missing. All of them together take 5.8 GB. Two are optional. With Qwen, the largest, songs without known lyrics get fewer wrong words. With BS-RoFormer Karaoke, backing vocals are split from the lead and timed on their own.
 
-<p align="center"><img src="docs/images/models.png" width="720" alt="The models page: five models with their size, licence and a remove button"></p>
+<p align="center"><img src="docs/images/models.png" width="720" alt="The models page: the models with their size, licence and a remove button"></p>
 
 Everything runs on your computer, and songs are never uploaded. A lookup on LRCLIB sends the title and artist.
 
@@ -90,7 +100,7 @@ lyricist song.flac --lyrics words.txt --tag
 ## Limits
 
 - Lyrics written from audio alone need checking. Across six songs, 9 to 33% of the words were wrong, and Korean and Japanese were the hardest.
-- With known lyrics the times are much closer. Against seven songs I corrected by hand, 95 of 1,875 words were off by more than 0.1 s, and 59 by more than 0.3 s. One song with many near-identical lines has 55 of those 59.
+- With known lyrics the times are much closer. Against eleven songs I checked by hand, 198 of 3,092 words were off by more than 0.1 s, and 64 by more than 0.3 s. One song with many near-identical lines has 32 of those 64. Echoes and adlibs are worse: 31 of 240 were off by more than 0.3 s. Held words like "oh" and "uh" are the usual cause.
 - This is a personal project, tested on one computer: CachyOS, Hyprland and an AMD card. NVIDIA and Intel cards are untested.
 - The processed sound of the last two songs is kept. Opening an older one takes about 30 seconds, but its lyrics and corrections stay.
 - The timing model may only be used for non-commercial purposes.
@@ -109,6 +119,7 @@ Set `LYRICIST_DATA` to a folder of your own to keep a test copy away from your r
 [MIT](LICENSE). The models are downloaded separately and have their own licenses:
 
 - [Mel-Band RoFormer](https://huggingface.co/KimberleyJSN/melbandroformer) by Kimberley Jensen, MIT
+- [BS-RoFormer Karaoke](https://huggingface.co/anvuew/karaoke_bs_roformer) by anvuew, GPL-3.0, converted to GGUF
 - [Whisper](https://github.com/openai/whisper) large v3, MIT
 - [MMS](https://huggingface.co/MahmoudAshraf/mms-300m-1130-forced-aligner) forced aligner, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
 - [Qwen3-ASR](https://huggingface.co/Qwen) 1.7B, Apache 2.0

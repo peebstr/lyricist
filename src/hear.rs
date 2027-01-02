@@ -151,12 +151,12 @@ impl Qwen {
     }
 }
 
-pub fn pairs(a: &[String], b: &[String]) -> (Vec<(Option<usize>, Option<usize>)>, usize) {
+type Pair = (Option<usize>, Option<usize>);
+
+pub fn pairs(a: &[String], b: &[String]) -> (Vec<Pair>, usize) {
     let w = b.len() + 1;
     let mut d = vec![0u32; (a.len() + 1) * w];
-    for j in 0..w {
-        d[j] = j as u32;
-    }
+    d[..w].iter_mut().zip(0..).for_each(|(x, j)| *x = j);
     for i in 1..=a.len() {
         d[i * w] = i as u32;
         for j in 1..w {
@@ -246,19 +246,15 @@ fn vote(heard: &[Heard]) -> Vec<(String, f64, Vec<String>)> {
     out
 }
 
-fn median_length(sizes: &[usize]) -> f64 {
-    percentile(&sizes.iter().map(|&n| n as f64).collect::<Vec<_>>(), 50.)
-}
-
 fn sane(heard: Vec<Heard>) -> Vec<Heard> {
     let loops = |h: &Heard| deep(r"(?s) (.{1,60}?) (?:\1 ){7,}").is_match(&format!(" {} ", h.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(" "))).unwrap_or(true);
-    let sizes: Vec<usize> = heard.iter().map(Vec::len).collect();
+    let sizes: Vec<f64> = heard.iter().map(|h| h.len() as f64).collect();
     heard.into_iter().enumerate().filter(|(i, h)| {
-        let mut others: Vec<usize> = sizes.iter().enumerate().filter(|(j, _)| j != i).map(|x| *x.1).collect();
+        let mut others: Vec<f64> = sizes.iter().enumerate().filter(|(j, _)| j != i).map(|x| *x.1).collect();
         if others.is_empty() {
-            others.push(h.len());
+            others.push(sizes[*i]);
         }
-        h.len() as f64 <= 1.5 * median_length(&others) + 5. || !loops(h)
+        sizes[*i] <= 1.5 * percentile(&others, 50.) + 5. || !loops(h)
     }).map(|x| x.1).collect()
 }
 
@@ -278,7 +274,7 @@ impl Listened {
     pub fn load(folder: &Path) -> Option<Self> {
         let mut out: Self = serde_json::from_slice(&fs::read(folder.join("heard.json")).ok()?).ok()?;
         let raw = fs::read(folder.join("heard.f32")).ok()?;
-        if out.version != VERSION || raw.is_empty() || raw.len() % (2 * Emission::row_bytes()) != 0 {
+        if out.version != VERSION || raw.is_empty() || !raw.len().is_multiple_of(2 * Emission::row_bytes()) {
             return None;
         }
         let (a, b) = raw.split_at(raw.len() / 2);
@@ -312,7 +308,7 @@ impl Listened {
         };
         let mut texts = vec![];
         // vote() settles ties in favour of the first transcript, and Qwen on the vocals was the most accurate.
-        if let Some(language) = qwen_language(&lang).filter(|_| models::has_second_writer()) {
+        if let Some(language) = qwen_language(&lang).filter(|_| models::has(models::SECOND_WRITER)) {
             say("Listening to the words");
             let qwen = Qwen::start()?;
             for (name, clips) in [("vocals", &vocals), ("mix", &mix)] {

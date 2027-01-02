@@ -3,7 +3,7 @@ use std::{fs, path::{Path, PathBuf}};
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::{audio::{self, Tags, replace}, draft::{self, Missing, Project, lrc}, text::{bracketed_at, ends_in_kanji, mark_readings, plain, sounds, with_reading}};
+use crate::{audio::{self, Tags, replace}, draft::{self, Missing, Project, lrc}, text::{bracketed_at, ends_in_kanji, in_brackets, mark_readings, plain, sounds, with_reading}};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Highlight(pub f64, pub String, pub bool);
@@ -12,6 +12,8 @@ pub struct Highlight(pub f64, pub String, pub bool);
 pub struct Line {
     pub text: String,
     pub end: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside_end: Option<f64>,
     pub level: String,
     pub reasons: Vec<String>,
     pub approved: bool,
@@ -28,7 +30,7 @@ impl From<&draft::Line> for Line {
             at += text.len();
             Highlight(*t, text.clone(), first.is_some_and(|u| u.doubt))
         }).collect();
-        Self { text: line.text.clone(), end: line.end, level: line.level.clone(), reasons: line.reasons.clone(), approved: false, units: line.units.iter().map(|u| (u.start, u.text.clone())).collect(), highlights }
+        Self { text: line.text.clone(), end: line.end, aside_end: line.aside_end, level: line.level.clone(), reasons: line.reasons.clone(), approved: false, units: line.units.iter().map(|u| (u.start, u.text.clone())).collect(), highlights }
     }
 }
 
@@ -51,28 +53,43 @@ impl Line {
         self.text = mark_readings(&whole).trim().to_string();
     }
 
-    pub fn begin(&self) -> f64 {
-        self.highlights[0].0
+    fn layer(&self, aside: bool) -> Vec<f64> {
+        self.highlights.iter().zip(self.backing()).filter(|(_, b)| *b == aside).map(|(h, _)| h.0).collect()
     }
-    pub fn last(&self) -> f64 {
-        self.highlights.last().unwrap().0
+    pub fn range(&self, aside: bool) -> Option<(f64, f64)> {
+        let times = self.layer(aside);
+        Some((*times.first()?, *times.last()?))
+    }
+    fn only_aside(&self) -> bool {
+        !self.backing().contains(&false)
+    }
+    pub fn layer_end(&self, aside: bool) -> f64 {
+        self.aside_end.filter(|_| aside).unwrap_or(self.end)
+    }
+    fn set_end(&mut self, aside: bool, t: f64) {
+        if aside && !self.only_aside() { self.aside_end = Some(t) } else { self.end = t }
+    }
+    pub fn begin(&self) -> f64 {
+        self.range(self.only_aside()).unwrap().0
+    }
+    pub fn span(&self) -> (f64, f64) {
+        (self.highlights.iter().map(|h| h.0).fold(f64::INFINITY, f64::min), self.end.max(self.aside_end.unwrap_or(0.)))
     }
     pub fn needs_check(&self) -> bool {
         self.level != "green" && !self.approved
     }
     pub fn word_end(&self, i: usize) -> f64 {
-        self.highlights.get(i + 1).map_or(self.end, |h| h.0)
+        let inside = self.backing();
+        (i + 1..self.highlights.len()).find(|&j| inside[j] == inside[i]).map_or(self.layer_end(inside[i]), |j| self.highlights[j].0)
+    }
+
+    pub fn joins(&self, i: usize) -> bool {
+        let inside = self.backing();
+        inside.get(i + 1).is_some_and(|b| *b == inside[i])
     }
 
     pub fn backing(&self) -> Vec<bool> {
-        let mut depth = 0i32;
-        let count = |s: &str, set: [char; 2]| s.matches(set).count() as i32;
-        self.highlights.iter().map(|h| {
-            depth += count(&h.1, ['(', '（']);
-            let inside = depth > 0;
-            depth = (depth - count(&h.1, [')', '）'])).max(0);
-            inside
-        }).collect()
+        in_brackets(self.highlights.iter().map(|h| h.1.as_str()))
     }
 
     pub fn reading(&self, lang: &str) -> Option<Vec<String>> {
@@ -83,11 +100,35 @@ impl Line {
 
 fn check(lines: &[Line]) -> Result<()> {
     for l in lines {
-        let times: Vec<f64> = l.highlights.iter().map(|h| h.0).chain([l.end]).collect();
-        ensure!(times.len() > 1 && times.iter().all(|t| t.is_finite() && *t >= 0.) && times.is_sorted(), "The times in “{}” are out of order.", l.text);
+        let sound = |aside| {
+            let times: Vec<f64> = l.layer(aside).into_iter().chain([l.layer_end(aside)]).collect();
+            times.iter().all(|t| t.is_finite() && *t >= 0.) && (times.len() == 1 || times.is_sorted())
+        };
+        ensure!(!l.highlights.is_empty() && sound(false) && sound(true), "The times in “{}” are out of order.", l.text);
         ensure!(!l.highlights.iter().any(|h| h.1.contains(['<', '>', '\n'])), "Lyrics cannot contain <, > or line breaks.");
     }
     Ok(())
+}
+
+fn before(lines: &[Line], n: usize, aside: bool) -> Option<usize> {
+    (0..n).rev().find(|&p| lines[p].range(aside).is_some())
+}
+
+fn floor(lines: &[Line], n: usize, aside: bool) -> f64 {
+    before(lines, n, aside).map_or(0., |p| lines[p].range(aside).unwrap().1 + 0.05)
+}
+
+fn ceiling(lines: &[Line], n: usize, aside: bool) -> Option<f64> {
+    lines.iter().skip(n + 1).find_map(|l| l.range(aside)).map(|r| r.0)
+}
+
+fn trim(lines: &mut [Line], n: usize) {
+    for aside in [false, true] {
+        if let Some((first, _)) = lines[n].range(aside) && let Some(p) = before(lines, n, aside) {
+            let end = lines[p].layer_end(aside).min(first);
+            lines[p].set_end(aside, end);
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -117,12 +158,13 @@ pub fn carry_edits(folder: &Path, old: &[draft::Line], new: &[draft::Line]) -> R
         let (was, now, l) = (Line::from(&old[n]), Line::from(&new[n]), &lines[n]);
         // The end alone also moves when the next line is moved, so it does not count as touched.
         let same = l.text == now.text && !l.approved && l.highlights.iter().map(|h| (h.0, &h.1)).eq(was.highlights.iter().map(|h| (h.0, &h.1)));
-        if same && (n == 0 || now.begin() > lines[n - 1].last() + 0.02) && lines.get(n + 1).is_none_or(|f| now.last() + 0.05 < f.begin()) {
+        let fits = |aside| now.range(aside).is_none_or(|(first, last)| first > floor(lines, n, aside) - 0.03 && ceiling(lines, n, aside).is_none_or(|c| last + 0.05 < c));
+        if same && fits(false) && fits(true) {
             lines[n] = now;
         }
     }
     for n in 1..lines.len() {
-        lines[n - 1].end = lines[n - 1].end.min(lines[n].begin());
+        trim(lines, n);
     }
     edits.revision += 1;
     edits.write(folder)
@@ -199,42 +241,39 @@ impl Song {
     }
 
     pub fn undo(&mut self, redo: bool) -> Result<()> {
+        let Some(lines) = (if redo { &mut self.future } else { &mut self.past }).pop() else { return Ok(()) };
+        let before = std::mem::replace(&mut self.lines, lines);
+        let saved = self.save();
         let (back, forth) = if redo { (&mut self.future, &mut self.past) } else { (&mut self.past, &mut self.future) };
-        if let Some(lines) = back.pop() {
-            forth.push(std::mem::replace(&mut self.lines, lines));
-            self.save()?;
-        }
-        Ok(())
+        if saved.is_ok() { forth.push(before) } else { back.push(std::mem::replace(&mut self.lines, before)) }
+        saved
     }
 
     pub fn line_at(&self, t: f64) -> usize {
-        self.lines.iter().filter(|l| l.begin() <= t + 0.001).count().saturating_sub(1)
+        self.lines.iter().rposition(|l| l.begin() <= t + 0.001).unwrap_or(0)
     }
 
-    fn floor(&self, n: usize) -> f64 {
-        if n > 0 { self.lines[n - 1].last() + 0.05 } else { 0. }
-    }
-
-    fn ceiling(&self, n: usize) -> f64 {
-        self.lines.get(n + 1).map_or(self.duration, Line::begin)
-    }
-
-    fn trim(&mut self, n: usize) {
-        if n > 0 {
-            self.lines[n - 1].end = self.lines[n - 1].end.min(self.lines[n].begin());
-        }
+    fn ceiling(&self, n: usize, aside: bool) -> f64 {
+        ceiling(&self.lines, n, aside).unwrap_or(self.duration)
     }
 
     pub fn move_word(&mut self, n: usize, i: usize, t: f64) {
-        let low = if i > 0 { self.lines[n].highlights[i - 1].0 + 0.02 } else { self.floor(n) };
+        let inside = self.lines[n].backing();
+        let low = (0..i).rev().find(|&j| inside[j] == inside[i]).map_or_else(|| floor(&self.lines, n, inside[i]), |j| self.lines[n].highlights[j].0 + 0.02);
         let high = self.lines[n].word_end(i) - 0.02;
         let h = &mut self.lines[n].highlights[i];
         (h.0, h.2) = (cents(t.min(high).max(low)), false);
-        self.trim(n);
+        trim(&mut self.lines, n);
     }
 
     pub fn move_line(&mut self, n: usize, by: f64) {
-        let (low, high) = (self.floor(n) - self.lines[n].begin(), (self.ceiling(n) - self.lines[n].end).max(0.));
+        let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+        for aside in [false, true] {
+            if let Some((first, _)) = self.lines[n].range(aside) {
+                low = low.max(floor(&self.lines, n, aside) - first);
+                high = high.min((self.ceiling(n, aside) - self.lines[n].layer_end(aside)).max(0.));
+            }
+        }
         let by = by.min(high).max(low);
         if by.abs() < 0.005 {
             return;
@@ -244,11 +283,15 @@ impl Song {
             (h.0, h.2) = (cents(h.0 + by), false);
         }
         l.end = cents(l.end + by);
-        self.trim(n);
+        l.aside_end = l.aside_end.map(|t| cents(t + by));
+        trim(&mut self.lines, n);
     }
 
-    pub fn move_end(&mut self, n: usize, t: f64) {
-        self.lines[n].end = cents(t.min(self.ceiling(n)).max(self.lines[n].last() + 0.05));
+    pub fn move_end(&mut self, n: usize, aside: bool, t: f64) {
+        if let Some((_, last)) = self.lines[n].range(aside) {
+            let t = cents(t.min(self.ceiling(n, aside)).max(last + 0.05));
+            self.lines[n].set_end(aside, t);
+        }
     }
 
     pub fn cut(&self, n: usize, i: usize) -> Option<(usize, f64)> {
@@ -284,7 +327,7 @@ impl Song {
     }
 
     pub fn join(&mut self, n: usize, i: usize) -> Result<()> {
-        if i + 1 >= self.lines[n].highlights.len() {
+        if !self.lines[n].joins(i) {
             return Ok(());
         }
         self.change(|s| {
@@ -316,19 +359,24 @@ impl Song {
     }
 
     pub fn room(&self, n: usize) -> (f64, f64) {
-        let start = (self.lines[n].begin() - 0.3).max(self.floor(n));
-        (start, self.ceiling(n).min(start + 14.))
+        let aside = self.lines[n].only_aside();
+        let start = (self.lines[n].span().0 - 0.3).max(floor(&self.lines, n, aside));
+        (start, self.ceiling(n, aside).min(start + 14.))
     }
 
     pub fn gap(&self, t: f64) -> (usize, f64, f64) {
-        let n = self.lines.iter().filter(|l| l.begin() <= t).count();
-        (n, t.max(self.floor(n)), self.lines.get(n).map_or(self.duration, Line::begin).min(t + 14.))
+        let n = self.lines.iter().rposition(|l| l.begin() <= t).map_or(0, |n| n + 1);
+        (n, t.max(floor(&self.lines, n, false)), self.lines[n..].iter().find_map(|l| l.range(false)).map_or(self.duration, |r| r.0).min(t + 14.))
+    }
+
+    pub fn aside_room(&self, n: usize, new: bool) -> f64 {
+        self.lines.iter().skip(n + !new as usize).find_map(|l| l.range(true)).map_or(self.duration, |r| r.0)
     }
 
     pub fn put(&mut self, n: usize, line: Line, new: bool) -> Result<()> {
         self.change(|s| {
             if new { s.lines.insert(n, line) } else { s.lines[n] = line }
-            s.trim(n);
+            (1..s.lines.len()).for_each(|n| trim(&mut s.lines, n));
         })
     }
 
@@ -337,8 +385,12 @@ impl Song {
     }
 
     pub fn lrc(&self) -> String {
-        lrc(self.lines.iter().map(|l| (l.highlights.iter().map(|h| (h.0, h.1.as_str())).collect(), l.end)))
+        written(&self.lines)
     }
+}
+
+pub fn written(lines: &[Line]) -> String {
+    lrc(lines.iter().map(|l| (l.highlights.iter().map(|h| (h.0, h.1.as_str())).collect(), l.end, l.aside_end)))
 }
 
 pub fn write_to_song(path: &Path, text: &str) -> Result<String> {
@@ -362,7 +414,7 @@ mod tests {
     use super::*;
 
     fn line(units: &[(f64, &str)], end: f64) -> Line {
-        Line { text: String::new(), end, level: "green".into(), reasons: vec![], approved: false, units: units.iter().map(|u| (u.0, u.1.into())).collect(), highlights: units.iter().map(|u| Highlight(u.0, u.1.into(), true)).collect() }
+        Line { text: String::new(), end, aside_end: None, level: "green".into(), reasons: vec![], approved: false, units: units.iter().map(|u| (u.0, u.1.into())).collect(), highlights: units.iter().map(|u| Highlight(u.0, u.1.into(), true)).collect() }
     }
 
     fn song(folder: &Path) -> Song {
@@ -388,6 +440,25 @@ mod tests {
         assert!(other.delete(0).is_err() && other.lines == first);
         s.delete(0).unwrap();
         assert_eq!(s.lines.len(), 1);
+        other.revision = s.revision;
+        other.change(|o| o.lines[0].approved = true).unwrap();
+        assert!(s.undo(false).is_err() && s.lines.len() == 1 && s.undoable() == (true, false));
+    }
+
+    #[test]
+    fn backing_vocals_move_past_the_next_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = song(dir.path());
+        s.lines = vec![line(&[(1., "so "), (2., "(oh "), (2.5, "yeah)")], 2.2), line(&[(3., "bye")], 5.), line(&[(6., "a "), (7., "(la)")], 6.5)];
+        (s.lines[0].aside_end, s.lines[2].aside_end) = (Some(2.9), Some(8.));
+        s.change(|s| s.move_end(0, true, 4.)).unwrap();
+        s.change(|s| s.move_word(0, 2, 3.5)).unwrap();
+        assert_eq!((s.lines[0].highlights[2].0, s.lines[0].aside_end, s.lines[0].end, s.lines[0].word_end(0)), (3.5, Some(4.), 2.2, 2.2));
+        s.change(|s| s.move_end(0, true, 9.)).unwrap();
+        s.change(|s| s.move_word(2, 1, 1.)).unwrap();
+        assert_eq!((s.lines[2].highlights[1].0, s.lines[0].aside_end), (3.55, Some(3.55)));
+        s.join(0, 0).unwrap();
+        assert_eq!(s.lines[0].highlights.len(), 3);
     }
 
     #[test]

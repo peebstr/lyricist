@@ -49,7 +49,7 @@ pub fn japanese(s: &str) -> bool {
     has(re!("[ぁ-ゖァ-ヺー々〆一-鿿]"), s)
 }
 
-fn kanji(s: &str) -> bool {
+pub fn has_kanji(s: &str) -> bool {
     has(re!("[々〆一-鿿]"), s)
 }
 
@@ -141,7 +141,7 @@ pub fn chosen_reading(text: &str) -> Option<String> {
 }
 
 fn written(word: &str) -> Option<std::ops::Range<usize>> {
-    let mut found = word.char_indices().filter(|(_, c)| kanji(c.encode_utf8(&mut [0; 4])));
+    let mut found = word.char_indices().filter(|(_, c)| has_kanji(c.encode_utf8(&mut [0; 4])));
     let (start, first) = found.next()?;
     let (last, c) = found.next_back().unwrap_or((start, first));
     Some(start..last + c.len_utf8())
@@ -150,7 +150,7 @@ fn written(word: &str) -> Option<std::ops::Range<usize>> {
 pub fn with_reading(word: &str, kana: &str, after_kanji: bool) -> String {
     let word = plain(word);
     let Some(at) = written(&word).filter(|_| !kana.is_empty()) else { return word };
-    let bar = if after_kanji && at.start == 0 || !word[at.clone()].chars().all(|c| kanji(c.encode_utf8(&mut [0; 4]))) { "｜" } else { "" };
+    let bar = if after_kanji && at.start == 0 || !word[at.clone()].chars().all(|c| has_kanji(c.encode_utf8(&mut [0; 4]))) { "｜" } else { "" };
     format!("{}{bar}{}《{kana}》{}", &word[..at.start], &word[at.clone()], &word[at.end..])
 }
 
@@ -168,10 +168,6 @@ pub fn typed_reading(word: &str, typed: &str) -> Option<String> {
     Some(inner.unwrap_or(&kana).to_string())
 }
 
-pub fn has_kanji(word: &str) -> bool {
-    kanji(word)
-}
-
 pub fn readings(word: &str, following: &str) -> Vec<String> {
     let word = plain(word);
     let Some(at) = written(&word) else { return vec![] };
@@ -185,7 +181,7 @@ pub fn readings(word: &str, following: &str) -> Vec<String> {
         usual.push((length + w.surface.len(), kana.clone() + own));
     }
     for (length, kana) in usual.into_iter().chain(TAGGER.readings(&rest)) {
-        if length < size || kanji(&rest[size..length]) {
+        if length < size || has_kanji(&rest[size..length]) {
             continue;
         }
         if let Some(own) = hiragana(&kana).strip_suffix(&hiragana(&rest[size..length])) && !own.is_empty() && !out.iter().any(|o| o == own) {
@@ -226,7 +222,7 @@ fn english_number(n: u64) -> String {
     };
     match n {
         0..20 => SMALL[n as usize].into(),
-        20..100 => format!("{} {}", TENS[n as usize / 10], if n % 10 > 0 { SMALL[n as usize % 10] } else { "" }),
+        20..100 => format!("{} {}", TENS[n as usize / 10], if !n.is_multiple_of(10) { SMALL[n as usize % 10] } else { "" }),
         100..1000 => joined(100, "hundred"),
         1000..1_000_000 => joined(1000, "thousand"),
         1_000_000..1_000_000_000 => joined(1_000_000, "million"),
@@ -241,7 +237,7 @@ fn korean_number(n: u64) -> String {
     }
     if let Some((unit, name)) = [(100_000_000, "억"), (10_000, "만")].into_iter().find(|(u, _)| n >= *u) {
         let many = n / unit;
-        return format!("{}{name}{}", if many > 1 { korean_number(many) } else { String::new() }, if n % unit > 0 { korean_number(n % unit) } else { String::new() });
+        return format!("{}{name}{}", if many > 1 { korean_number(many) } else { String::new() }, if !n.is_multiple_of(unit) { korean_number(n % unit) } else { String::new() });
     }
     [(1000, "천"), (100, "백"), (10, "십")].iter().map(|&(u, name)| match n / u % 10 {
         0 => String::new(),
@@ -355,7 +351,7 @@ fn kana_units(word: &Word) -> Vec<(String, Option<String>)> {
     }
     let pieces: Vec<&str> = re!("[々〆一-鿿]+|[ぁ-ゖァ-ヺー][ゃゅょぁぃぅぇぉっャュョァィゥェォッー]*").find_iter(surface).flatten().map(|m| m.as_str()).collect();
     let Some(reading) = word.kana().filter(|r| !r.is_empty() && pieces.concat() == surface).map(hiragana) else { return whole(None) };
-    let pattern: String = pieces.iter().map(|p| if kanji(p) { "(.+?)".into() } else { format!("({})", fancy_regex::escape(&hiragana(p))) }).collect();
+    let pattern: String = pieces.iter().map(|p| if has_kanji(p) { "(.+?)".into() } else { format!("({})", fancy_regex::escape(&hiragana(p))) }).collect();
     match Regex::new(&format!("^{pattern}$")).unwrap().captures(reading.as_str()) {
         Ok(Some(m)) => pieces.iter().enumerate().map(|(i, p)| (p.to_string(), Some(m[i + 1].replace('を', "お")))).collect(),
         _ => whole(Some(reading.clone())),
@@ -402,7 +398,7 @@ fn covered(pieces: &[(String, String, f64)]) -> usize {
     pieces.iter().map(|p| plain(&p.0).len()).sum()
 }
 
-// begins: how strongly a highlight should begin here, 0 inside a word. A space ends a word.
+// A space at the end of the text ends the word.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Unit {
     pub text: String,
@@ -419,6 +415,8 @@ pub struct Unit {
     pub doubt: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub snapped: bool,
+    #[serde(skip)]
+    pub whole: bool,
 }
 
 pub fn units(line: &str, lang: &str) -> Vec<Unit> {
@@ -453,7 +451,7 @@ pub fn units(line: &str, lang: &str) -> Vec<Unit> {
             for (i, m) in re!("[가-힣]|[^가-힣]+").find_iter(chunk).flatten().enumerate() {
                 pieces.push((m.as_str().into(), letters(m.as_str(), "ko", None), first(i)));
             }
-        } else if kanji(chunk) {
+        } else if has_kanji(chunk) {
             pieces = chunk.chars().map(|c| (c.to_string(), letters(&c.to_string(), lang, None), 1.5)).collect();
         } else {
             let split = if lang == "en" || chunk.is_ascii() { syllables(chunk) } else { vec![chunk.into()] };
@@ -488,15 +486,21 @@ pub fn lead(text: &str) -> String {
     kept.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn mark_backing(line: &mut [Unit]) {
+pub fn in_brackets<'a>(parts: impl IntoIterator<Item = &'a str>) -> Vec<bool> {
     let balance = |s: &str| count(re!(r"[(（]"), s) - count(re!(r"[)）]"), s);
     let mut depth = 0;
-    for u in line.iter_mut() {
-        let at = u.text.find(|c: char| c.is_alphanumeric() || c == '_').unwrap_or(u.text.len());
-        depth += balance(&u.text[..at]);
-        u.backing = depth > 0;
-        depth = (depth + balance(&u.text[at..])).max(0);
-    }
+    parts.into_iter().map(|s| {
+        let at = s.find(|c: char| c.is_alphanumeric() || c == '_').unwrap_or(s.len());
+        depth += balance(&s[..at]);
+        let inside = depth > 0;
+        depth = (depth + balance(&s[at..])).max(0);
+        inside
+    }).collect()
+}
+
+pub fn mark_backing(line: &mut [Unit]) {
+    let inside = in_brackets(line.iter().map(|u| u.text.as_str()));
+    line.iter_mut().zip(inside).for_each(|(u, b)| u.backing = b);
     if line.iter().all(|u| u.backing) {
         line.iter_mut().for_each(|u| u.backing = false);
     }
@@ -576,7 +580,7 @@ pub fn sounds(line: &str, lang: &str) -> Option<Vec<String>> {
     }
     if !japanese(line) {
         let mut out = vec![];
-        for m in re!("[가-힣]+|[^가-힣]").find_iter(&line.replace('\n', " ")).flatten() {
+        for m in re!("[가-힣]+|[^가-힣]").find_iter(line).flatten() {
             if hangul(m.as_str()) { out.extend(korean_sounds(m.as_str())) } else { out.push(m.as_str().into()) }
         }
         return Some(out);
