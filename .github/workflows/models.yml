@@ -1,0 +1,31 @@
+name: Models
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [scripts/rebuild-models.sh, .github/workflows/models.yml]
+permissions:
+  contents: read
+jobs:
+  rebuild:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pipx install uv==0.14.0
+      - run: scripts/rebuild-models.sh rebuilt
+      - name: Compare with the published files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download models --repo "$GITHUB_REPOSITORY" --pattern '*.gguf' --dir published
+          for file in published/*; do cmp "$file" "rebuilt/$(basename "$file")"; done
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: rebuilt/*.gguf

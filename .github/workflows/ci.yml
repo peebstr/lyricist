@@ -1,0 +1,36 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    # GTK 4.16 is newer than what ubuntu-24.04 has.
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libgstreamer1.0-dev ffmpeg
+      - run: cargo clippy --release --locked --all-targets -- -D warnings
+      - run: cargo test --release --locked
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: grep -qxF "version = \"${TAG#v}\"" Cargo.toml
+      # checkout can drop the message of an annotated tag.
+      - run: git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+      - run: gh release create "$TAG" --verify-tag --title "Lyricist ${TAG#v}" --notes-from-tag

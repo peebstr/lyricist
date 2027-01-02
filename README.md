@@ -58,6 +58,24 @@ The models page opens by itself the first time and downloads what's missing. All
 
 <p align="center"><img src="docs/images/models.png" width="720" alt="The models page: the models with their size, licence and a remove button"></p>
 
+The app checks the SHA-256 of every download against the one in [`src/models.rs`](src/models.rs).
+
+### Verify the converted models
+
+Two files are downloaded from this repo's [`models` release](https://github.com/peebstr/lyricist/releases/tag/models) instead of from their authors, because the separator needs them in GGUF: `kim-fp16.gguf` (Mel-Band RoFormer) and `karaoke-fp16.gguf` (BS-RoFormer Karaoke). To rebuild both from the authors' files and compare the checksums, with `git`, `curl` and `uv` installed:
+
+```sh
+scripts/rebuild-models.sh
+```
+
+[GitHub runs the same script](https://github.com/peebstr/lyricist/actions/workflows/models.yml), compares the result with the published files and signs it. To check that signature on a file you have:
+
+```sh
+gh attestation verify ~/.local/share/lyricist/models/separation/kim-fp16.gguf --repo peebstr/lyricist
+```
+
+This shows that the files are straight conversions. It says nothing about the original models themselves.
+
 Everything runs on your computer, and songs are never uploaded. A lookup on LRCLIB sends the title and artist.
 
 ## Install
