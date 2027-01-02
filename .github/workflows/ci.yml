@@ -14,7 +14,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libgstreamer1.0-dev ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good ffmpeg
+      - name: Get the Japanese dictionary the tests read
+        run: |
+          curl -fsSL --retry 3 -o unidic.tar.gz https://files.pythonhosted.org/packages/55/2b/8cf7514cb57d028abcef625afa847d60ff1ffbf0049c36b78faa7c35046f/unidic-lite-1.0.8.tar.gz
+          echo "db9d4572d9fdd4d00a97949d4b0741ec480ee05a7e7e2e32f547500dae27b245  unidic.tar.gz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/data/models/unidic"
+          tar -xf unidic.tar.gz -C "$RUNNER_TEMP/data/models/unidic" --strip-components=3 unidic-lite-1.0.8/unidic_lite/dicdir
+          echo "LYRICIST_DATA=$RUNNER_TEMP/data" >> "$GITHUB_ENV"
       - run: cargo clippy --release --locked --all-targets -- -D warnings
       - run: cargo test --release --locked
   release:
